@@ -119,11 +119,12 @@ def start_collector(cfg: Config, houses: list[int], every_minutes: int,
     return t, stop
 
 
-def collect_once(db_path: str, house: int, min_gap: int = 600, client=None) -> dict:
-    """One collection round on request (hosted: an hourly scheduler calls /api/collect).
+def collect_once(db_path: str, house: int, min_gap: int = 300, client=None) -> dict:
+    """One collection round on request (hosted: a scheduler calls /api/collect every 10 min).
 
     Runs at most once per `min_gap` seconds however often it is called, so the public
-    endpoint can't be used to hammer Blizzard's API. A fresh database first gets the
+    endpoint can't be used to hammer Blizzard's API (5 min, so a 10-minute schedule
+    never trips over itself). A fresh database first gets the
     profession recipes. Returns the round's log lines."""
     import os
     from .api import ForeverClient

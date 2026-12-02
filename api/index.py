@@ -1,8 +1,8 @@
 """Vercel entry point: every request is routed here (see vercel.json).
 
 Serves the same pages and JSON as `python -m fah web`, reading from the Postgres
-database in $DATABASE_URL, plus /api/collect, which the hourly scheduler calls to
-fetch a new house-110 snapshot (at most one round per 10 minutes).
+database in $DATABASE_URL, plus /api/collect, which the 10-minute scheduler calls to
+fetch a new house-110 snapshot (at most one round per 5 minutes).
 """
 
 import os

@@ -169,9 +169,10 @@ The live site runs on Vercel's free plan with a free Supabase Postgres database:
   `python -m fah web`), reading from Postgres. `vercel.json` routes all paths to it.
 * `GET /api/collect` runs one collection round: fetch house 110, save the compressed
   snapshot, drop snapshots older than 24 hours, look up new item names, and on an
-  empty database import the recipes first. It runs at most once per 10 minutes
-  however often it is called. Supabase's `pg_cron` calls it every hour (Vercel's
-  free cron, also configured, only runs once a day).
+  empty database import the recipes first. It runs at most once per 5 minutes
+  however often it is called. Supabase's `pg_cron` calls it every 10 minutes; a
+  snapshot is saved only when Blizzard's data changed (Vercel's free cron, also
+  configured, only runs once a day).
 * Storage: `fah/db.py` lets the same SQLite-style SQL run on Postgres (pure-Python
   `pg8000` driver). Tables live in a `fah` schema that only the app's own database
   role (`fah_app`) can use; Supabase's public Data API cannot see them.
