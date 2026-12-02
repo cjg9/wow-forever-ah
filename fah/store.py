@@ -1,0 +1,336 @@
+"""SQLite storage for price history, item metadata and the previous snapshot."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import zlib
+from pathlib import Path
+
+from .stats import ItemStats, Listing
+
+SCHEMA = """
+-- Per-item aggregates per snapshot. WITHOUT ROWID: the primary key is the table,
+-- so there is no second copy of every row in a separate index.
+CREATE TABLE IF NOT EXISTS prices (
+    house_id INTEGER, ts INTEGER, item_key TEXT, item_id INTEGER,
+    listings INTEGER, quantity INTEGER, min_price INTEGER, p25 INTEGER,
+    median_price INTEGER, market INTEGER, est_sold_per_day REAL,
+    PRIMARY KEY (house_id, item_key, ts)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS items (
+    item_id INTEGER PRIMARY KEY, name TEXT, quality TEXT,
+    sell_price INTEGER, purchase_price INTEGER, missing INTEGER DEFAULT 0, fetched INTEGER
+);
+-- Raw listings, compressed: one row per item per saved snapshot (see pack_listings).
+-- listings/units are stored plainly so counts need no decompression.
+CREATE TABLE IF NOT EXISTS auction_items (
+    house_id INTEGER, ts INTEGER, item_id INTEGER, listings INTEGER, units INTEGER, data BLOB,
+    PRIMARY KEY (house_id, ts, item_id)
+);
+CREATE INDEX IF NOT EXISTS auction_items_item ON auction_items(item_id, house_id, ts);
+-- Every profession recipe from Blizzard's static API (python -m fah recipes --all).
+-- reagents is JSON {item_id: quantity}; yield is the average number of items made.
+CREATE TABLE IF NOT EXISTS recipes (
+    recipe_id INTEGER PRIMARY KEY, name TEXT, profession TEXT, category TEXT,
+    product INTEGER, yield REAL, reagents TEXT, fetched INTEGER
+);
+"""
+
+# --- listing blobs -------------------------------------------------------------------
+# Format 2 (current): b"\x02" + zlib(level 9) of columnar JSON
+#   [auction_id deltas, item_keys, quantities, unit_prices, time_left codes]
+# sorted by auction id. Columns compress far better than row tuples (about 30% smaller
+# on live house-110 data). Format 1 (Dec 1 2026): zlib of JSON rows
+#   [[auction_id, item_key, quantity, unit_price, time_left], ...]; still readable.
+_V2 = b"\x02"
+TIME_LEFT = ("SHORT", "MEDIUM", "LONG", "VERY_LONG")
+_TL_CODE = {t: i for i, t in enumerate(TIME_LEFT)}
+
+
+def pack_listings(rows: list) -> bytes:
+    """Compress [[auction_id, item_key, quantity, unit_price, time_left], ...]."""
+    rows = sorted(rows, key=lambda r: r[0])
+    aids, prev = [], 0
+    for r in rows:
+        aids.append(r[0] - prev)
+        prev = r[0]
+    cols = [aids, [r[1] for r in rows], [r[2] for r in rows], [r[3] for r in rows],
+            [_TL_CODE.get(r[4], r[4]) for r in rows]]
+    return _V2 + zlib.compress(json.dumps(cols, separators=(",", ":")).encode(), 9)
+
+
+def _unpack(blob: bytes) -> list:
+    """Rows [auction_id, item_key, quantity, unit_price, time_left] from either format."""
+    if blob[:1] != _V2:
+        return json.loads(zlib.decompress(blob))
+    aids, keys, qtys, units, tls = json.loads(zlib.decompress(blob[1:]))
+    out, aid = [], 0
+    for k in range(len(aids)):
+        aid += aids[k]
+        tl = tls[k]
+        out.append([aid, keys[k], qtys[k], units[k], TIME_LEFT[tl] if isinstance(tl, int) else tl])
+    return out
+
+
+class Store:
+    def __init__(self, path: str, migrate: bool = True):
+        new = path == ":memory:" or not Path(path).exists() or Path(path).stat().st_size == 0
+        self.db = sqlite3.connect(path, timeout=30)
+        if new:  # must be set before the first table exists; lets prune() return space
+            self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        if path != ":memory:":
+            # WAL: the web app's readers never block (or get blocked by) the collector.
+            self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA)
+        if migrate and not new:
+            self.migrate()
+
+    # --- storage upkeep -----------------------------------------------------------
+    def _tables(self) -> set[str]:
+        return {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def migrate(self, log=lambda *a: None) -> bool:
+        """Bring an older database to the current compact layout. Returns True if it changed.
+
+        Moves the legacy uncompressed `auctions` rows into compressed `auction_items`,
+        repacks format-1 blobs as format 2, rebuilds `prices` WITHOUT ROWID, drops the
+        unused prices index and the old last_snapshot table, then VACUUMs once."""
+        changed = False
+        tables = self._tables()
+        if "auctions" in tables:
+            n = add_listing_rows(self.db, self.db.execute(
+                "SELECT house_id, ts, auction_id, item_id, item_key, quantity, unit_price, "
+                "time_left FROM auctions").fetchall())
+            self.db.execute("DROP TABLE auctions")
+            log(f"moved {n:,} legacy listings into compressed storage")
+            changed = True
+        if "last_snapshot" in tables:
+            self.db.execute("DROP TABLE last_snapshot")
+            changed = True
+        old = self.db.execute("SELECT house_id, ts, item_id, data FROM auction_items "
+                              "WHERE substr(data, 1, 1) != ?", (_V2,)).fetchall()
+        if old:
+            self.db.executemany("UPDATE auction_items SET data=? WHERE house_id=? AND ts=? AND item_id=?",
+                                [(pack_listings(_unpack(d)), h, ts, iid) for h, ts, iid, d in old])
+            log(f"repacked {len(old):,} listing blobs in the tighter format")
+            changed = True
+        sql = self.db.execute("SELECT sql FROM sqlite_master WHERE name='prices'").fetchone()[0]
+        if "WITHOUT ROWID" not in sql.upper():
+            self.db.executescript(
+                "DROP INDEX IF EXISTS prices_item;"
+                "ALTER TABLE prices RENAME TO prices_old;" + SCHEMA.split("CREATE TABLE IF NOT EXISTS items")[0]
+                + "INSERT OR REPLACE INTO prices SELECT * FROM prices_old; DROP TABLE prices_old;")
+            log("rebuilt the prices table without a duplicate index")
+            changed = True
+        self.db.commit()
+        if changed or self.db.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+            self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+            self.db.execute("VACUUM")
+            log("vacuumed the database")
+            changed = True
+        return changed
+
+    def prune(self, hours: float, now: int | None = None) -> int:
+        """Delete snapshots older than `hours` (0 keeps everything). Returns snapshots dropped.
+
+        Each house's newest snapshot is always kept, so after a long outage the web app
+        still has something to show and the collector can still tell if data changed."""
+        if not hours or hours <= 0:
+            return 0
+        cutoff = int((now or time.time()) - hours * 3600)
+        dropped = 0
+        for (house,) in self.db.execute("SELECT DISTINCT house_id FROM auction_items "
+                                        "UNION SELECT DISTINCT house_id FROM prices").fetchall():
+            keep = max(latest_snapshot(self.db, house) or 0, self.latest_ts(house) or 0)
+            limit = min(cutoff, keep)
+            dropped += self.db.execute(
+                "SELECT count(DISTINCT ts) FROM auction_items WHERE house_id=? AND ts<?",
+                (house, limit)).fetchone()[0]
+            self.db.execute("DELETE FROM auction_items WHERE house_id=? AND ts<?", (house, limit))
+            self.db.execute("DELETE FROM prices WHERE house_id=? AND ts<?", (house, limit))
+        self.db.commit()
+        if dropped:
+            self.db.execute("PRAGMA incremental_vacuum")
+            self.db.commit()
+        return dropped
+
+    # --- snapshots --------------------------------------------------------------
+    def save_snapshot(self, house_id: int, ts: int, stats: dict[str, ItemStats],
+                      listings: list[Listing]) -> None:
+        self.db.executemany(
+            "INSERT OR REPLACE INTO prices VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [(house_id, ts, s.key, s.item_id, s.listings, s.quantity, s.min_price, s.p25,
+              s.median_price, s.market, s.est_sold_per_day) for s in stats.values()],
+        )
+        by_item: dict[int, list] = {}
+        for l in listings:
+            by_item.setdefault(l.item_id, []).append(
+                [l.auction_id, l.key, l.quantity, l.unit_price, l.time_left])
+        self.db.executemany(
+            "INSERT OR REPLACE INTO auction_items VALUES (?,?,?,?,?,?)",
+            [(house_id, ts, iid, len(rows), sum(r[2] for r in rows), pack_listings(rows))
+             for iid, rows in by_item.items()])
+        self.db.commit()
+
+    def previous_snapshot(self, house_id: int) -> tuple[int, dict[int, tuple]]:
+        """Latest stored listings as {auction_id: (key, qty, time_left, item_id, unit_price)}."""
+        ts = latest_snapshot(self.db, house_id)
+        if ts is None:
+            return 0, {}
+        return ts, {aid: (key, qty, tl, iid, unit)
+                    for iid, aid, key, qty, unit, tl in snapshot_listings(self.db, house_id, ts)}
+
+    def latest_listings(self, house_id: int) -> tuple[int, list[Listing]]:
+        """Rebuild the most recent snapshot's listings, so analysis can run offline."""
+        ts, raw = self.previous_snapshot(house_id)
+        return ts, [Listing(aid, key, item_id, qty, unit, tl)
+                    for aid, (key, qty, tl, item_id, unit) in raw.items()]
+
+    def houses(self) -> list[int]:
+        return [r[0] for r in self.db.execute(
+            "SELECT house_id FROM auction_items UNION SELECT house_id FROM prices ORDER BY 1")]
+
+    def latest_ts(self, house_id: int) -> int | None:
+        row = self.db.execute("SELECT MAX(ts) FROM prices WHERE house_id=?", (house_id,)).fetchone()
+        return row[0]
+
+    def latest(self, house_id: int) -> dict[str, dict]:
+        ts = self.latest_ts(house_id)
+        if ts is None:
+            return {}
+        cur = self.db.execute("SELECT * FROM prices WHERE house_id=? AND ts=?", (house_id, ts))
+        cols = [c[0] for c in cur.description]
+        return {r[2]: dict(zip(cols, r)) for r in cur}
+
+    def history(self, house_id: int, days: int, now: int | None = None) -> dict[str, dict]:
+        """Per item: median of past market values and mean estimated daily sales."""
+        since = (now or int(time.time())) - days * 86400
+        rows = self.db.execute(
+            "SELECT item_key, market, est_sold_per_day, quantity FROM prices "
+            "WHERE house_id=? AND ts>=? AND market>0", (house_id, since))
+        acc: dict[str, dict] = {}
+        for key, market, sold, qty in rows:
+            a = acc.setdefault(key, {"markets": [], "sold": [], "qty": []})
+            a["markets"].append(market)
+            a["qty"].append(qty)
+            if sold is not None:
+                a["sold"].append(sold)
+        out = {}
+        for key, a in acc.items():
+            m = sorted(a["markets"])
+            out[key] = {
+                "hist_market": m[len(m) // 2],
+                "samples": len(m),
+                "sold_per_day": (sum(a["sold"]) / len(a["sold"])) if a["sold"] else None,
+                "avg_qty": sum(a["qty"]) / len(a["qty"]),
+            }
+        return out
+
+    # --- item metadata ------------------------------------------------------------
+    def item(self, item_id: int) -> dict | None:
+        cur = self.db.execute("SELECT * FROM items WHERE item_id=?", (item_id,))
+        row = cur.fetchone()
+        return dict(zip([c[0] for c in cur.description], row)) if row else None
+
+    def save_item(self, item_id: int, data: dict | None) -> None:
+        if data is None:
+            self.db.execute("INSERT OR REPLACE INTO items (item_id, missing, fetched) VALUES (?,1,?)",
+                            (item_id, int(time.time())))
+        else:
+            name = data.get("name")
+            if isinstance(name, dict):
+                name = name.get("en_US") or next(iter(name.values()), None)
+            quality = (data.get("quality") or {}).get("type")
+            self.db.execute(
+                "INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,0,?)",
+                (item_id, name, quality, data.get("sell_price"), data.get("purchase_price"),
+                 int(time.time())))
+        self.db.commit()
+
+    def save_recipe(self, recipe_id: int, name: str, profession: str, category: str,
+                    product: int, yield_: float, reagents: dict[int, int]) -> None:
+        self.db.execute("INSERT OR REPLACE INTO recipes VALUES (?,?,?,?,?,?,?,?)",
+                        (recipe_id, name, profession, category, product, yield_,
+                         json.dumps({str(k): v for k, v in reagents.items()}), int(time.time())))
+
+    def save_name(self, item_id: int, name: str) -> None:
+        """Fill in a name seen elsewhere (e.g. in a recipe) for an item row that has none."""
+        if not name:
+            return
+        self.db.execute("UPDATE items SET name=? WHERE item_id=? AND (name IS NULL OR name='')",
+                        (name, item_id))
+
+    def names(self) -> dict[int, str]:
+        return {i: n for i, n in self.db.execute("SELECT item_id, name FROM items WHERE name IS NOT NULL")}
+
+    def vendor_prices(self) -> dict[int, int]:
+        return {i: p for i, p in self.db.execute(
+            "SELECT item_id, sell_price FROM items WHERE sell_price > 0")}
+
+
+# --- raw listing readers (work on any connection, e.g. the web app's read-only one) ---
+def snapshot_times(db: sqlite3.Connection, house_id: int, since: int = 0) -> list[int]:
+    """Times of saved snapshots with raw listings, oldest first."""
+    return [r[0] for r in db.execute(
+        "SELECT DISTINCT ts FROM auction_items WHERE house_id=? AND ts>=? ORDER BY 1",
+        (house_id, since))]
+
+
+def latest_snapshot(db: sqlite3.Connection, house_id: int) -> int | None:
+    return db.execute("SELECT MAX(ts) FROM auction_items WHERE house_id=?", (house_id,)).fetchone()[0]
+
+
+def snapshot_listings(db: sqlite3.Connection, house_id: int, ts: int):
+    """Yield (item_id, auction_id, item_key, quantity, unit_price, time_left) for one snapshot."""
+    for iid, blob in db.execute(
+            "SELECT item_id, data FROM auction_items WHERE house_id=? AND ts=?", (house_id, ts)):
+        for aid, key, qty, unit, tl in _unpack(blob):
+            yield iid, aid, key, qty, unit, tl
+
+
+def item_counts(db: sqlite3.Connection, house_id: int, ts: int) -> dict[int, tuple[int, int]]:
+    """{item_id: (listings, units)} for one snapshot."""
+    return {iid: (n, u) for iid, n, u in db.execute(
+        "SELECT item_id, listings, units FROM auction_items WHERE house_id=? AND ts=?",
+        (house_id, ts))}
+
+
+def item_listings(db: sqlite3.Connection, house_id: int, item_id: int, start: int, end: int):
+    """Yield (ts, unit_price, quantity) for every listing of one item between two times."""
+    for ts, blob in db.execute(
+            "SELECT ts, data FROM auction_items WHERE item_id=? AND house_id=? AND ts BETWEEN ? AND ?",
+            (item_id, house_id, start, end)):
+        for _aid, _key, qty, unit, _tl in _unpack(blob):
+            yield ts, unit, qty
+
+
+def add_listing_rows(db: sqlite3.Connection, rows) -> int:
+    """Store (house_id, ts, auction_id, item_id, item_key, quantity, unit_price, time_left)
+    rows in compressed form, merged into any listings already saved for that item and time."""
+    groups: dict[tuple[int, int, int], list] = {}
+    for h, ts, aid, iid, key, qty, unit, tl in rows:
+        groups.setdefault((h, ts, iid), []).append([aid, key, qty, unit, tl])
+    for (h, ts, iid), new in groups.items():
+        old = db.execute("SELECT data FROM auction_items WHERE house_id=? AND ts=? AND item_id=?",
+                         (h, ts, iid)).fetchone()
+        merged = {r[0]: r for r in (_unpack(old[0]) if old else [])}
+        merged.update({r[0]: r for r in new})
+        rs = list(merged.values())
+        db.execute("INSERT OR REPLACE INTO auction_items VALUES (?,?,?,?,?,?)",
+                   (h, ts, iid, len(rs), sum(r[2] or 0 for r in rs), pack_listings(rs)))
+    return sum(len(v) for v in groups.values())
+
+
+def load_recipes(db: sqlite3.Connection) -> list[dict]:
+    """Recipes saved by 'fah recipes --all', as dicts with int reagent ids."""
+    try:
+        rows = db.execute("SELECT recipe_id, name, profession, category, product, yield, reagents "
+                          "FROM recipes WHERE product IS NOT NULL "
+                          "AND coalesce(profession, '') NOT LIKE '%[DNT]%'").fetchall()  # Blizzard's test profession
+    except sqlite3.OperationalError:  # older database opened read-only, before the table existed
+        return []
+    return [{"recipe_id": rid, "name": name, "profession": prof, "category": cat, "product": prod,
+             "yield": y or 1, "reagents": {int(k): int(v) for k, v in json.loads(rg).items()}}
+            for rid, name, prof, cat, prod, y, rg in rows]

@@ -1,0 +1,33 @@
+# Copy to config.toml and adjust. Keep credentials in .env (see .env.example),
+# not here: BLIZZARD_CLIENT_ID / BLIZZARD_CLIENT_SECRET there override this file.
+
+[api]
+region = "us"          # us, eu, kr, tw
+locale = "en_US"
+ruleset = 2            # any valid ruleset id; all of them list the same 15 houses
+# client_id = ""
+# client_secret = ""
+
+[paths]
+db_path = "fah.sqlite"
+recipes_path = "recipes.json"
+# Houses to fetch, scan and plot by default (empty = all). This project uses 110 only.
+houses = [110]
+
+[economy]
+# Forever hasn't published its AH cut; these are the Classic-era values.
+faction_cut = 0.05     # Alliance and Horde houses
+neutral_cut = 0.15     # Blackwater (neutral) houses
+history_days = 14
+
+[thresholds]
+min_profit_copper = 5000   # 50s; 10000 copper = 1g
+min_margin = 0.15          # 15% return on what you spend
+max_spend_copper = 0       # cap per opportunity; 0 = no cap
+cross_house_max_ratio = 3.0  # ignore sell prices over 3x the other houses' median
+allow_alliance_horde = false # Alliance and Horde characters can't trade directly
+
+# Fix the house mapping here if Blizzard's turns out different from the
+# community's guess. Format: "house id" = ["Faction", "Ruleset"]
+[house_names]
+# "111" = ["Alliance", "Normal"]

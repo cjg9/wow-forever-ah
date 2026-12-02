@@ -1,0 +1,19 @@
+[project]
+name = "forever-ah"
+version = "0.1.0"
+description = "Find gold-making opportunities on the WoW: Forever auction houses"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+fah = "fah.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["fah"]
+
+[tool.setuptools.package-data]
+fah = ["heatmap.html", "web.html"]

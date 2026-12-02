@@ -1,0 +1,19 @@
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+config.toml
+
+# Data: the database is rebuilt by the collector
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+recipes.json
+vendor_items.json
+charts/
+
+# Python
+__pycache__/
+*.egg-info/
+.venv/

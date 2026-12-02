@@ -1,0 +1,10 @@
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+config.toml
+recipes.json
+charts/
+tests/
+__pycache__/
+.git/

@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crafting Heatmap</title>
+<style>
+:root {
+  --bg: #f6f6f4; --surface: #ffffff; --border: #e2e2de; --text: #191919; --muted: #666666;
+  --gap: #f6f6f4; --accent: #257de0;
+  --gold: #9a6b00; --silver: #6b6b6b; --copper: #a0522d;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111111; --surface: #191919; --border: #2e2e2e; --text: #efefef; --muted: #9c9c9c;
+    --gap: #111111; --accent: #338ced; --gold: #e0b341; --silver: #b8b8b8; --copper: #d98a5f; }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; align-items: center; gap: 12px 18px; flex-wrap: wrap; padding: 12px 16px 8px; }
+h1 { font-size: 18px; margin: 0; }
+h1 a { color: inherit; text-decoration: none; }
+.crumb { font-size: 18px; color: var(--muted); }
+.crumb button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; }
+.spacer { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.seg button { font: inherit; font-size: 13px; padding: 6px 10px; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button[aria-pressed="true"] { background: rgba(37,125,224,.12); color: var(--text); font-weight: 600; }
+.lbl { font-size: 12px; color: var(--muted); margin-right: 4px; }
+a.link { color: var(--accent); font-size: 13px; text-decoration: none; }
+.status { padding: 0 16px 8px; color: var(--muted); font-size: 12px; }
+#map { position: relative; flex: 1; min-height: 420px; margin: 0 16px; }
+.sector { position: absolute; overflow: hidden; }
+.sector .hd { position: absolute; left: 0; right: 0; top: 0; height: 20px; padding: 2px 4px; font-size: 12px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; color: var(--text); }
+.sector .hd:hover { color: var(--accent); }
+.tile { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden;
+  color: #fff; text-align: center; cursor: pointer; border: 1px solid var(--gap); text-shadow: 0 1px 2px rgba(0,0,0,.35); padding: 2px; }
+.tile:hover { outline: 2px solid var(--text); outline-offset: -2px; z-index: 2; }
+.tile .n { font-weight: 600; line-height: 1.15; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.tile .m { opacity: .95; }
+.legend { display: flex; align-items: center; gap: 0; padding: 10px 16px 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.legend .sw { width: 86px; text-align: center; }
+.legend .sw i { display: block; height: 8px; margin-top: 3px; }
+.legend .note { margin-left: 16px; }
+.tip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 12px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.18); display: none; min-width: 260px; max-width: 360px; }
+.tip h3 { margin: 0 0 2px; font-size: 14px; }
+.tip .sub { color: var(--muted); margin-bottom: 6px; }
+.tip .row { display: flex; justify-content: space-between; gap: 14px; }
+.tip .row span:first-child { color: var(--muted); }
+.tip hr { border: 0; border-top: 1px solid var(--border); margin: 6px 0; }
+.tip .src { color: var(--muted); font-size: 11px; }
+.tip .big { font-weight: 700; }
+.money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.g { color: var(--gold); } .s { color: var(--silver); } .c { color: var(--copper); }
+.search { position: relative; width: 280px; max-width: 100%; }
+.search input { width: 100%; padding: 6px 10px; font: inherit; font-size: 13px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; }
+.search input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.results { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.15); max-height: 340px; overflow-y: auto; }
+.results li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.results li[aria-selected="true"], .results li:hover { background: rgba(37,125,224,.12); }
+.results .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#map.has-sel .tile { opacity: .35; }
+#map.has-sel .tile.sel { opacity: 1; outline: 3px solid var(--text); outline-offset: -3px; z-index: 3; }
+@media (min-width: 900px) { body.panel-open { padding-right: 380px; } }
+.panel { position: fixed; z-index: 15; top: 0; right: 0; bottom: 0; width: 380px; max-width: 100%; overflow-y: auto;
+  background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px rgba(0,0,0,.12); padding: 16px; font-size: 13px; }
+.panel h2 { font-size: 18px; margin: 0 28px 2px 0; }
+.panel h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.panel .x { position: absolute; top: 10px; right: 10px; font: inherit; font-size: 20px; line-height: 1; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.panel .row { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.panel .row span:first-child { color: var(--muted); }
+.panel .src { color: var(--muted); font-size: 11px; margin: -2px 0 3px; }
+.panel .craft { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.panel .profit { font-weight: 700; }
+.panel .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; color: #fff; font-weight: 600; font-size: 12px; }
+.panel a, .panel .lnk { color: var(--accent); text-decoration: none; cursor: pointer; background: none; border: 0; font: inherit; padding: 0; }
+.panel .note { color: var(--muted); font-size: 12px; }
+.miss { color: #d9474b; }
+.budget { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.budget label { width: 100%; color: var(--muted); font-size: 12px; }
+.budget input { width: 110px; padding: 6px 8px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.budget button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+.plan { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.plan .big { font-weight: 700; }
+.path.buy { color: var(--accent); border-color: var(--accent); }
+.path { display: inline-block; line-height: 15px; white-space: nowrap; margin-left: 4px; padding: 0 6px; border-radius: 8px; font-size: 10px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .03em; border: 1px solid var(--border); color: var(--muted); vertical-align: 1px; }
+.path.craft { color: #22914f; border-color: #22914f; }
+.path.vendor { color: var(--gold); border-color: var(--gold); }
+.path.none { color: #d9474b; border-color: #d9474b; }
+.panel details.sub { margin: 2px 0 6px 10px; padding-left: 8px; border-left: 2px solid var(--border); }
+.panel details.sub summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+.hourly { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 16px 8px; font-size: 13px; }
+.hourly input[type=range] { flex: 1; min-width: 180px; accent-color: var(--accent); }
+.hourly .step { font: inherit; font-size: 13px; width: 30px; padding: 4px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
+.hourly .step:disabled { opacity: .4; cursor: default; }
+.hourly .which { font-weight: 600; min-width: 92px; }
+.hourly .when { color: var(--muted); min-width: 220px; }
+.budget .seg { margin-right: 4px; }
+.budget .seg button { background: none; color: var(--muted); border: 0; border-radius: 0; padding: 6px 10px; }
+.budget .seg button + button { border-left: 1px solid var(--border); }
+.budget .seg button[aria-pressed="true"] { background: rgba(37,125,224,.12); color: var(--text); font-weight: 600; }
+.empty { max-width: 640px; margin: 60px auto; color: var(--muted); text-align: center; }
+.empty code { background: var(--surface); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <h1><a href="/">Crafting heatmap</a></h1>
+  <span class="crumb" id="crumb"></span>
+  <span class="spacer"></span>
+  <div class="search">
+    <input id="q" type="search" autocomplete="off" placeholder="Search an item by name" role="combobox" aria-expanded="false" aria-controls="results">
+    <ul class="results" id="results" role="listbox" hidden></ul>
+  </div>
+  <span><span class="lbl">Sales from the last</span><span class="seg" id="hours">
+    <button data-v="2" aria-pressed="true">2h</button><button data-v="6">6h</button><button data-v="24">24h</button><button data-v="all">All</button><button data-v="hourly" title="Step through the last 24 hours one snapshot gap at a time">Hourly</button></span></span>
+  <span><span class="lbl">Color</span><span class="seg" id="color">
+    <button data-v="margin" aria-pressed="true">Margin %</button><button data-v="profit">Profit each</button></span></span>
+  <a class="link" href="/chart">Price chart →</a>
+</header>
+<div class="hourly" id="hourly" hidden>
+  <span class="which" id="hrWhich"></span>
+  <button class="step" id="hrPrev" aria-label="Previous hour">‹</button>
+  <input type="range" id="hrSlider" min="1" max="1" step="1" value="1" aria-label="Hour in the last 24 hours">
+  <button class="step" id="hrNext" aria-label="Next hour">›</button>
+  <span class="when" id="hrWhen"></span>
+</div>
+<div class="status" id="status">Loading…</div>
+<div id="map"></div>
+<div class="legend" id="legend"></div>
+<div class="tip" id="tip"></div>
+<aside class="panel" id="panel" hidden></aside>
+
+<script>
+const $ = s => document.querySelector(s);
+const state = { hours: "2", color: "margin", sector: null, data: null, sel: null, gold: "", count: "", planMode: "gold", at: null };
+// Query string for the selected window: a span of hours, or one hourly delta.
+const winQ = () => state.hours === "hourly" && state.at ? `at=${state.at}` : `hours=${state.hours === "hourly" ? 2 : state.hours}`;
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+const fmtTime = ts => new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function money(c, html = true) {
+  if (c == null) return "–";
+  const neg = c < 0; c = Math.round(Math.abs(c));
+  const g = Math.floor(c / 10000), s = Math.floor(c % 10000 / 100), k = c % 100;
+  let parts = [];
+  if (g) parts.push([g.toLocaleString(), "g"]);
+  if (s) parts.push([s, "s"]);
+  if (k && g < 100) parts.push([k, "c"]);
+  if (!parts.length) parts = [[0, "c"]];
+  const sign = neg ? "−" : "";
+  return html ? `<span class="money">${sign}${parts.map(([n, u]) => `${n}<span class="${u}">${u}</span>`).join(" ")}</span>`
+              : sign + parts.map(([n, u]) => n + u).join(" ");
+}
+const pct = m => m == null ? "–" : (m >= 0 ? "+" : "−") + Math.abs(m * 100).toFixed(Math.abs(m) < 0.1 ? 1 : 0) + "%";
+
+// Diverging scale: red (loss) – gray (break-even) – green (profit).
+const COLORS = ["#b2272c", "#d9474b", "#ec8a86", "#80848e", "#5fb683", "#22914f", "#0b6b35"];
+const SCALES = {
+  margin: { cuts: [-0.5, -0.2, -0.05, 0.05, 0.2, 0.5], value: t => t.margin,
+            labels: ["below −50%", "−50 to −20%", "−20 to −5%", "±5%", "5 to 20%", "20 to 50%", "above 50%"] },
+  profit: { cuts: [-10000, -1000, -100, 100, 1000, 10000], value: t => t.profit,
+            labels: ["lose 1g+", "lose 10s–1g", "lose 1–10s", "±1s", "1–10s", "10s–1g", "1g+"] },
+};
+function colorFor(t) {
+  const sc = SCALES[state.color], v = sc.value(t);
+  if (v == null) return COLORS[3];
+  let i = 0; while (i < sc.cuts.length && v >= sc.cuts[i]) i++;
+  return COLORS[i];
+}
+
+// Squarified treemap (Bruls et al.): lay items with .value into rect, returns [{item, x, y, w, h}].
+function squarify(items, x, y, w, h) {
+  const out = [], total = items.reduce((a, b) => a + b.value, 0);
+  if (!total || w <= 0 || h <= 0) return out;
+  const scale = w * h / total;
+  let rest = items.map(it => ({ it, a: it.value * scale })).filter(r => r.a > 0);
+  while (rest.length) {
+    const side = Math.min(w, h);
+    let row = [rest[0]], best = worst(row, side), i = 1;
+    while (i < rest.length) {
+      const next = row.concat(rest[i]), wv = worst(next, side);
+      if (wv > best) break;
+      row = next; best = wv; i++;
+    }
+    const sum = row.reduce((a, r) => a + r.a, 0);
+    if (w >= h) {  // column on the left
+      const cw = sum / h; let cy = y;
+      for (const r of row) { const rh = r.a / cw; out.push({ item: r.it, x, y: cy, w: cw, h: rh }); cy += rh; }
+      x += cw; w -= cw;
+    } else {       // row on top
+      const rh = sum / w; let cx = x;
+      for (const r of row) { const rw = r.a / rh; out.push({ item: r.it, x: cx, y, w: rw, h: rh }); cx += rw; }
+      y += rh; h -= rh;
+    }
+    rest = rest.slice(row.length);
+  }
+  return out;
+}
+function worst(row, side) {
+  const s = row.reduce((a, r) => a + r.a, 0), mx = Math.max(...row.map(r => r.a)), mn = Math.min(...row.map(r => r.a));
+  return Math.max(side * side * mx / (s * s), s * s / (side * side * mn));
+}
+
+async function load() {
+  try {
+    const r = await fetch(`/api/heatmap?${winQ()}`);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    state.data = j;
+    if (state.hours === "hourly" && !state.at && j.deltas.length) {  // first time: start at the latest hour
+      state.at = j.deltas[j.deltas.length - 1][1]; return load();
+    }
+    syncSlider(); render();
+  } catch (e) { $("#map").innerHTML = `<div class="empty">Couldn't load the heatmap: ${esc(e.message)}</div>`; }
+}
+
+function render() {
+  const d = state.data, map = $("#map");
+  $("#crumb").innerHTML = state.sector ? `/ <button id="back">All professions</button> / ${esc(state.sector)}` : "";
+  if (state.sector) $("#back").onclick = () => { state.sector = null; render(); };
+  if (d.snapshots < 2) {
+    $("#status").textContent = "";
+    map.innerHTML = `<div class="empty">Sales are worked out by comparing snapshots, so at least two are needed. Leave <code>collect</code> running and this fills in.</div>`;
+    $("#legend").innerHTML = ""; return;
+  }
+  if (!d.recipes) {
+    $("#status").textContent = "";
+    map.innerHTML = `<div class="empty">No recipes in the database yet. Run <code>python -m fah recipes --all</code> once in the project folder (it reads every profession recipe from Blizzard's API, about a minute), then reload this page.</div>`;
+    $("#legend").innerHTML = ""; return;
+  }
+  const span = d.end - d.start, hrs = span / 3600;
+  $("#status").innerHTML = `House ${d.house} · ${d.at ? "hourly view, sales inferred from one snapshot gap" : `sales inferred from ${d.pairs} snapshot gap${d.pairs === 1 ? "" : "s"}`}, ${fmtTime(d.start)} to ${fmtTime(d.end)} (${hrs < 1 ? Math.round(hrs * 60) + " min" : hrs.toFixed(1) + " h"})`
+    + ` · ${d.tiles.length.toLocaleString()} crafted items sold` + (d.no_sales ? ` · ${d.no_sales.toLocaleString()} recipes with no sales hidden` : "")
+    + (d.unpriced ? ` · ${d.unpriced} hidden because a reagent has no price` : "") + ` · tile size = units sold`;
+
+  let tiles = d.tiles.filter(t => t.units > 0);
+  if (state.sector) tiles = tiles.filter(t => t.profession === state.sector);
+  if (!tiles.length) { map.innerHTML = `<div class="empty">${d.at ? "No crafted items sold in this hour. Try another hour on the slider." : "No crafted items sold in this window. Try a longer one."}</div>`; $("#legend").innerHTML = ""; return; }
+
+  const sc = SCALES[state.color];
+  $("#legend").innerHTML = COLORS.map((c, i) => `<span class="sw">${sc.labels[i]}<i style="background:${c}"></i></span>`).join("")
+    + `<span class="note">${state.color === "margin" ? "Margin = profit ÷ reagent cost" : "Profit for each item made"}, after the 5% auction house cut on the sale. Click a profession to zoom in, a tile for its details.</span>`;
+  const groups = {};
+  for (const t of tiles) (groups[t.profession] ||= []).push(t);
+  const sectors = Object.entries(groups).map(([name, items]) => ({ name, items, value: items.reduce((a, t) => a + t.units, 0) }))
+    .sort((a, b) => b.value - a.value);
+  const W = map.clientWidth, H = map.clientHeight;
+  let html = "";
+  const placed = [];
+  for (const s of squarify(sectors, 0, 0, W, H)) {
+    const hd = s.h > 40 && s.w > 40 ? 20 : 0;
+    html += `<div class="sector" style="left:${s.x}px;top:${s.y}px;width:${s.w}px;height:${s.h}px">`;
+    if (hd) html += `<div class="hd" data-sector="${esc(s.item.name)}">${esc(s.item.name)} ›</div>`;
+    const items = s.item.items.map(t => ({ ...t, value: t.units })).sort((a, b) => b.value - a.value);
+    for (const r of squarify(items, 0, hd, s.w, s.h - hd)) {
+      const t = r.item, idx = placed.push(t) - 1, area = r.w * r.h;
+      const fs = Math.max(9, Math.min(26, Math.sqrt(area) / 6));
+      const show = r.w > 34 && r.h > 24, showName = r.w > 54 && r.h > 34;
+      const val = state.color === "margin" ? pct(t.margin) : money(t.profit, false);
+      html += `<div class="tile" data-i="${idx}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;background:${colorFor(t)};font-size:${fs}px">`
+        + (showName ? `<div class="n">${esc(t.name)}</div>` : "") + (show ? `<div class="m" style="font-size:${Math.max(9, fs * 0.8)}px">${val}</div>` : "") + `</div>`;
+    }
+    html += `</div>`;
+  }
+  map.innerHTML = html;
+  map.classList.toggle("has-sel", state.sel != null && placed.some(t => t.product === state.sel));
+  map.querySelectorAll(".tile").forEach(el => { if (placed[+el.dataset.i].product === state.sel) el.classList.add("sel"); });
+  map.querySelectorAll(".hd").forEach(el => el.onclick = () => { state.sector = el.dataset.sector; render(); });
+  map.querySelectorAll(".tile").forEach(el => {
+    const t = placed[+el.dataset.i];
+    el.onmousemove = e => showTip(t, e); el.onmouseleave = hideTip;
+    el.onclick = () => openItem(t.product);
+  });
+
+}
+
+const SRC = { sales: "buy, mean sale", vendor: "vendor", listings: "buy, q25 on sale (no sales)", craft: "craft it" };
+// One line on how a reagent is acquired, with the paths it beat.
+function pathNote(r) {
+  if (r.price == null) return `<span class="miss">no price: not sold, no vendor, nothing to craft it from</span>`;
+  const alt = [];
+  if (r.buy && r.source !== "sales" && r.source !== "listings") alt.push(`buy ${money(r.buy.price)}`);
+  if (r.vendor != null && r.source !== "vendor") alt.push(`vendor ${money(r.vendor)}`);
+  if (r.craft && r.source !== "craft") alt.push(r.craft.unit_cost != null ? `craft ${money(r.craft.unit_cost)}` : "craft: missing prices");
+  return `${money(r.price)} each, ${SRC[r.source] || r.source}${alt.length ? " · vs " + alt.join(", ") : ""}`;
+}
+function showTip(t, e) {
+  const tip = $("#tip");
+  tip.innerHTML = `<h3>${esc(t.name)}</h3><div class="sub">${esc(t.profession)}${t.recipe && t.recipe !== t.name ? " · " + esc(t.recipe) : ""}${t.yield !== 1 ? ` · makes ${t.yield}` : ""}</div>
+    <div class="row"><span>Units sold</span><span>${t.units.toLocaleString()}</span></div>
+    <div class="row"><span>Mean sale price</span><span>${money(t.sale_mean)}</span></div>
+    <div class="row"><span>You get after 5% AH cut</span><span>${money(t.sale_net)}</span></div>
+    <div class="row"><span>Reagent cost each</span><span>${money(t.unit_cost)}</span></div>
+    <div class="row big"><span>Profit each</span><span>${money(t.profit)} (${pct(t.margin)})</span></div><hr>
+    ${t.reagents.map(r => `<div class="row"><span>${r.qty} × ${esc(r.name)}</span><span>${r.price == null ? "?" : money(r.price * r.qty)}</span></div>
+      <div class="src">${pathNote(r)}</div>`).join("")}`;
+  tip.style.display = "block";
+  const pad = 16, w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = e.clientX + pad, y = e.clientY + pad;
+  if (x + w > innerWidth) x = e.clientX - w - pad;
+  if (y + h > innerHeight) y = Math.max(4, innerHeight - h - 4);
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function hideTip() { $("#tip").style.display = "none"; }
+
+function segment(id, key, reload) {
+  $(id).addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    $(id).querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+    state[key] = b.dataset.v;
+    if (key === "hours") { $("#hourly").hidden = state.hours !== "hourly"; if (state.hours !== "hourly") state.at = null; }
+    reload ? load() : render();
+    if (reload && state.sel != null) openItem(state.sel, false);
+  });
+}
+segment("#hours", "hours", true); segment("#color", "color", false);
+
+// --- hourly slider: one position per snapshot gap in the last 24 hours ---
+const slider = $("#hrSlider");
+function syncSlider() {
+  const ds = (state.data && state.data.deltas) || [];
+  if (state.hours !== "hourly" || !ds.length) return;
+  let i = ds.findIndex(x => x[1] === state.at);
+  if (i < 0) { i = ds.length - 1; state.at = ds[i][1]; }
+  slider.max = ds.length; slider.value = i + 1;
+  showSlider(i);
+}
+function showSlider(i) {
+  const ds = state.data.deltas, [a, b] = ds[i];
+  $("#hrWhich").textContent = `Hour ${i + 1} of ${ds.length}`;
+  $("#hrWhen").textContent = `${fmtTime(a)} to ${fmtTime(b)}` + (i === ds.length - 1 ? " (latest)" : "");
+  $("#hrPrev").disabled = i === 0; $("#hrNext").disabled = i === ds.length - 1;
+}
+let st;
+function pickHour(i) {
+  const ds = state.data.deltas; i = Math.max(0, Math.min(ds.length - 1, i));
+  slider.value = i + 1; showSlider(i);
+  if (ds[i][1] === state.at) return;
+  state.at = ds[i][1];
+  clearTimeout(st);
+  st = setTimeout(() => { load(); if (state.sel != null) openItem(state.sel, false); }, 150);
+}
+slider.addEventListener("input", () => pickHour(+slider.value - 1));
+$("#hrPrev").onclick = () => pickHour(+slider.value - 2);
+$("#hrNext").onclick = () => pickHour(+slider.value);
+let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => state.data && render(), 100); });
+// --- search + item panel ---
+let results = [], active = -1, searchTimer;
+const input = $("#q"), list = $("#results");
+function renderResults() {
+  list.innerHTML = results.length ? results.map((it, i) =>
+    `<li role="option" data-i="${i}" aria-selected="${i === active}"><span>${esc(it.name)}</span>
+     <span class="meta">${it.listings ? it.listings.toLocaleString() + " listed" : "not listed now"}</span></li>`).join("")
+    : `<li class="meta">No item with that name. Names fill in as 'python -m fah items' runs.</li>`;
+  list.hidden = false; input.setAttribute("aria-expanded", "true");
+}
+function closeResults() { list.hidden = true; input.setAttribute("aria-expanded", "false"); active = -1; }
+async function runSearch() {
+  try { const r = await fetch("/api/search?q=" + encodeURIComponent(input.value)); results = await r.json(); }
+  catch (e) { results = []; }
+  active = results.length ? 0 : -1; renderResults();
+}
+input.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 150); });
+input.addEventListener("focus", runSearch);
+input.addEventListener("keydown", e => {
+  if (list.hidden) return;
+  if (e.key === "ArrowDown") { active = Math.min(results.length - 1, active + 1); renderResults(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { active = Math.max(0, active - 1); renderResults(); e.preventDefault(); }
+  else if (e.key === "Enter" && results[active]) { pick(results[active]); e.preventDefault(); }
+  else if (e.key === "Escape") closeResults();
+});
+list.addEventListener("mousedown", e => { const li = e.target.closest("li[data-i]"); if (li) pick(results[+li.dataset.i]); });
+document.addEventListener("click", e => { if (!e.target.closest(".search")) closeResults(); });
+function pick(it) { input.value = it.name; closeResults(); input.blur(); openItem(it.id); }
+
+function pill(t) { return `<span class="pill" style="background:${colorFor(t)}">${state.color === "margin" ? pct(t.margin) : money(t.profit, false)}</span>`; }
+async function openItem(id, rerender = true) {
+  state.sel = id;
+  document.body.classList.add("panel-open");
+  // Show the item's tile: leave a zoomed profession it isn't in.
+  if (state.sector && state.data && !state.data.tiles.some(t => t.product === id && t.profession === state.sector)) state.sector = null;
+  if (rerender && state.data) render();
+  const panel = $("#panel");
+  panel.hidden = false;
+  panel.innerHTML = `<button class="x" id="px" aria-label="Close">×</button><div class="note">Loading…</div>`;
+  $("#px").onclick = closeItem;
+  let d;
+  try { const r = await fetch(`/api/item?item=${id}&${winQ()}`); d = await r.json(); if (!r.ok) throw new Error(d.error); }
+  catch (e) { panel.innerHTML = `<button class="x" id="px">×</button><div class="note">Couldn't load the item: ${esc(e.message)}</div>`; $("#px").onclick = closeItem; return; }
+  if (state.sel !== id) return;
+  if (d.name) input.value = d.name;
+  const win = d.start ? `${fmtTime(d.start)} to ${fmtTime(d.end)}` : "";
+  const onMap = state.data && state.data.tiles.some(t => t.product === id);
+  let h = `<button class="x" id="px" aria-label="Close">×</button><h2>${esc(d.name || "Item " + d.item)}</h2>
+    <a href="/chart?item=${d.item}" target="_blank">Price chart →</a>
+    <h4>${d.at ? "Sales in this hour" : "Sales in the window"}</h4>
+    <div class="row"><span>Units sold</span><span>${d.units_sold.toLocaleString()}</span></div>
+    <div class="row"><span>Mean sale price</span><span>${money(d.sale_mean)}</span></div>
+    ${d.units_sold ? `<div class="row"><span>Range</span><span>${money(d.sale_low)} – ${money(d.sale_high)}</span></div>` : ""}
+    <div class="note">${win}</div>
+    <h4>${d.at ? "On the auction house at " + fmtTime(d.end) : "On the auction house now"}</h4>
+    <div class="row"><span>Listings / units</span><span>${d.listings_now.toLocaleString()} / ${d.units_now.toLocaleString()}</span></div>
+    <div class="row"><span>Lowest buyout</span><span>${money(d.min_now)}</span></div>
+    <div class="row"><span>q25</span><span>${money(d.listing_q25)}</span></div>
+    ${d.vendor_price ? `<div class="row"><span>Vendor sells it for</span><span>${money(d.vendor_price)}</span></div>` : ""}
+    ${d.cheapest && d.cheapest.price != null ? `<div class="row"><span>Cheapest way to get one</span><span>${money(d.cheapest.price)} (${SRC[d.cheapest.source] || d.cheapest.source})</span></div>` : ""}`;
+  if (d.crafts.length) {
+    h += `<h4>Crafting profit</h4>`;
+    for (const c of d.crafts) {
+      h += `<div class="craft"><div class="row"><span>${esc(c.profession)}${c.recipe && c.recipe !== c.name ? " · " + esc(c.recipe) : ""}${c.yield !== 1 ? ` · makes ${c.yield}` : ""}</span>${c.margin != null ? pill(c) : ""}</div>
+        ${reagentRows(c.reagents, 0)}
+        ${c.missing.length ? `<div class="src miss">No price for ${c.missing.map(esc).join(", ")}, so the cost is incomplete.</div>` : ""}
+        <div class="row"><span>Reagent cost each</span><span>${money(c.unit_cost)}</span></div>
+        <div class="row"><span>Sells for</span><span>${money(c.sale_mean)}</span></div>
+        <div class="row"><span>You get after 5% AH cut</span><span>${money(c.sale_net)}</span></div>
+        ${c.sale_source === "listings" ? `<div class="src">No sales in the window, so this is the q25 of its listings.</div>` : ""}
+        <div class="row profit"><span>Profit each</span><span>${c.profit == null ? "–" : money(c.profit) + " (" + pct(c.margin) + ")"}</span></div></div>`;
+    }
+    const byCount = state.planMode === "count";
+    h += `<h4>Plan a batch</h4><form class="budget" id="budget">
+      <label for="amt">${byCount ? `How many ${esc(d.name || "items")} to make` : "Gold to invest"}</label>
+      <span class="seg" id="planMode"><button type="button" data-v="gold" aria-pressed="${!byCount}">Gold</button><button type="button" data-v="count" aria-pressed="${byCount}">Items</button></span>
+      <input id="amt" type="number" min="${byCount ? 1 : 0.01}" step="${byCount ? 1 : "any"}" inputmode="${byCount ? "numeric" : "decimal"}" placeholder="e.g. 100" value="${esc(byCount ? state.count : state.gold)}"><span>${byCount ? "items" : "g"}</span>
+      <button type="submit">Make a shopping list</button></form><div id="planOut"></div>`;
+    if (!onMap) h += `<div class="note">Not on the map: ${d.units_sold ? "its reagents have no price yet." : "no sales in this window."}</div>`;
+  } else {
+    h += `<div class="note" style="margin-top:12px">No profession recipe makes this item${state.data && !state.data.recipes ? " (recipes aren't imported yet)" : ""}, so it has no crafting profit.</div>`;
+  }
+  if (d.used_in.length) {
+    h += `<h4>Reagent in</h4>` + d.used_in.slice(0, 40).map(u =>
+      `<div class="row"><span><button class="lnk" data-item="${u.product}">${esc(u.name)}</button></span><span class="note">${u.qty} × · ${esc(u.profession || "")}</span></div>`).join("")
+      + (d.used_in.length > 40 ? `<div class="note">and ${d.used_in.length - 40} more</div>` : "");
+  }
+  panel.innerHTML = h;
+  $("#px").onclick = closeItem;
+  const form = $("#budget");
+  if (form) {
+    form.onsubmit = e => { e.preventDefault(); state[state.planMode === "count" ? "count" : "gold"] = $("#amt").value; runPlan(id); };
+    $("#planMode").onclick = e => {
+      const b = e.target.closest("button"); if (!b || b.dataset.v === state.planMode) return;
+      state.planMode = b.dataset.v; openItem(id, false);
+    };
+    if (state.planMode === "count" ? state.count : state.gold) runPlan(id);
+  }
+  panel.querySelectorAll("[data-item]").forEach(b => b.onclick = () => openItem(+b.dataset.item));
+}
+async function runPlan(id) {
+  const box = $("#planOut"), byCount = state.planMode === "count";
+  const amt = byCount ? parseInt(state.count, 10) : parseFloat(state.gold);
+  if (!(amt > 0)) { box.innerHTML = `<div class="note miss">${byCount ? "Type how many to make, 1 or more." : "Type an amount of gold above zero."}</div>`; return; }
+  box.innerHTML = `<div class="note">Working it out…</div>`;
+  let p;
+  try { const r = await fetch(`/api/plan?item=${id}&${byCount ? "count" : "gold"}=${amt}&${winQ()}`); p = await r.json(); if (!r.ok) throw new Error(p.error); }
+  catch (e) { box.innerHTML = `<div class="note miss">${esc(e.message)}</div>`; return; }
+  if (state.sel !== id) return;
+  if (p.error) { box.innerHTML = `<div class="note miss">${esc(p.error)}</div>`; return; }
+  if (!p.crafts) { box.innerHTML = `<div class="note miss">${money(p.budget)} doesn't cover one craft, which costs ${money(p.one_craft_cost)}.</div>`; return; }
+  const where = b => b.source === "vendor" ? "vendor" : "AH";
+  const warnText = b => b.ladder_cost == null ? `only ${b.available.toLocaleString()} listed now`
+    : `buying from today's listings costs ${money(b.ladder_cost)}` + (b.vendor != null && b.available < b.units ? " (rest from the vendor)" : "");
+  box.innerHTML = `<div class="plan">
+    <div class="row big"><span>${p.crafts.toLocaleString()} crafts</span><span>${p.made.toLocaleString()} × ${esc(p.name)}</span></div>
+    ${p.mode === "count" && p.made > p.count ? `<div class="src">Each craft makes ${p.yield}, so ${p.crafts.toLocaleString()} crafts give ${p.made.toLocaleString()}, a few more than the ${p.count.toLocaleString()} asked for.</div>` : ""}
+    <div class="row"><span>${p.mode === "count" ? "Total cost" : "Spend"}</span><span>${money(p.spend)}</span></div>
+    ${p.mode === "count" ? `<div class="row"><span>Cost per item</span><span>${money(p.spend / p.made)}</span></div>` : `<div class="row"><span>Left over</span><span>${money(p.leftover)}</span></div>`}
+    <div class="row"><span>Sells for (mean ${money(p.sale_mean)} each)</span><span>${money(p.made * p.sale_mean)}</span></div>
+    <div class="row"><span>Less 5% AH cut</span><span>${money(p.revenue - p.made * p.sale_mean)}</span></div>
+    <div class="row"><span>You receive</span><span>${money(p.revenue)}</span></div>
+    <div class="row profit"><span>Profit</span><span>${money(p.profit)}</span></div>
+    <h4>Buy</h4>
+    ${p.buys.map(b => `<div class="row"><span>${b.units.toLocaleString()} × <button class="lnk" data-item="${b.id}">${esc(b.name)}</button>
+        <span class="path ${b.source === "vendor" ? "vendor" : "buy"}">${where(b)}</span></span><span>${money(b.cost)}</span></div>
+      <div class="src">${money(b.price)} each${b.warn ? ` · <span class="miss">⚠ ${warnText(b)}</span>` : b.available != null ? ` · ${b.available.toLocaleString()} listed now` : ""}</div>`).join("")}
+    ${p.steps.length ? `<h4>Then craft</h4>` + p.steps.map(s => `<div class="row"><span>${s.crafts.toLocaleString()} × ${esc(s.recipe || s.name)}</span><span class="note">${s.yield !== 1 ? `makes ${s.yield} each: ${(s.crafts * s.yield).toLocaleString()}` : ""}</span></div>`).join("") : ""}
+    <div class="row"><span>Finally</span><span>${p.crafts.toLocaleString()} × ${esc(p.recipe || p.name)}</span></div>
+    ${p.buys.some(b => b.warn) ? `<div class="note" style="margin-top:8px">Prices above are mean sale prices. Buying it all from what is listed right now would cost about ${money(p.ladder_spend)}, for a profit of ${money(p.ladder_profit)}.</div>` : ""}
+    <div class="note" style="margin-top:6px">Profit is after the 5% auction house cut on what you sell. Buying reagents has no cut.</div></div>`;
+  box.querySelectorAll("[data-item]").forEach(b => b.onclick = () => openItem(+b.dataset.item));
+}
+
+// Reagent list with each one's path; a craftable reagent expands to its own recipe.
+function reagentRows(list, depth) {
+  return list.map(r => {
+    const head = `<div class="row"><span>${r.qty} × <button class="lnk" data-item="${r.id}">${esc(r.name)}</button>
+      <span class="path ${r.source || "none"}">${r.source === "craft" ? "craft" : r.source === "vendor" ? "vendor" : r.source ? "buy" : "?"}</span></span>
+      <span>${r.price == null ? "?" : money(r.price * r.qty)}</span></div><div class="src">${pathNote(r)}</div>`;
+    if (!r.craft || !r.craft.reagents) return head;
+    const cr = r.craft;
+    return head + `<details class="sub"${r.source === "craft" && depth === 0 ? " open" : ""}><summary>Craft it: ${esc(cr.recipe || r.name)}${cr.yield !== 1 ? ` (makes ${cr.yield})` : ""}, ${cr.unit_cost == null ? "cost incomplete" : money(cr.unit_cost) + " each"}</summary>
+      ${reagentRows(cr.reagents, depth + 1)}</details>`;
+  }).join("");
+}
+function closeItem() { state.sel = null; $("#panel").hidden = true; document.body.classList.remove("panel-open"); input.value = ""; if (state.data) render(); }
+document.addEventListener("keydown", e => { if (e.key === "Escape" && state.sel != null && document.activeElement !== input) closeItem(); });
+
+load();
+setInterval(load, 120000);
+</script>
+</body>
+</html>

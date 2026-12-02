@@ -1,0 +1,3 @@
+# The service (python -m fah serve) uses only the Python 3.11+ standard library.
+# Optional, for 'python -m fah plot' charts only:
+# matplotlib>=3.8
