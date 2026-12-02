@@ -282,7 +282,7 @@ function render() {
 
 }
 
-const SRC = { sales: "buy, mean sale", vendor: "vendor", listings: "buy, q25 on sale (no sales)", craft: "craft it" };
+const SRC = { sales: "buy, median sale", vendor: "vendor", listings: "buy, q25 on sale (no sales)", craft: "craft it" };
 // One line on how a reagent is acquired, with the paths it beat.
 function pathNote(r) {
   if (r.price == null) return `<span class="miss">no price: not sold, no vendor, nothing to craft it from</span>`;
@@ -296,7 +296,7 @@ function showTip(t, e) {
   const tip = $("#tip");
   tip.innerHTML = `<h3>${esc(t.name)}</h3><div class="sub">${esc(t.profession)}${t.recipe && t.recipe !== t.name ? " · " + esc(t.recipe) : ""}${t.yield !== 1 ? ` · makes ${t.yield}` : ""}</div>
     <div class="row"><span>Units sold</span><span>${t.units.toLocaleString()}</span></div>
-    <div class="row"><span>Mean sale price</span><span>${money(t.sale_mean)}</span></div>
+    <div class="row"><span>Median sale price</span><span>${money(t.sale_median)}</span></div>
     <div class="row"><span>You get after 5% AH cut</span><span>${money(t.sale_net)}</span></div>
     <div class="row"><span>Reagent cost each</span><span>${money(t.unit_cost)}</span></div>
     <div class="row big"><span>Profit each</span><span>${money(t.profit)} (${pct(t.margin)})</span></div><hr>
@@ -403,7 +403,7 @@ async function openItem(id, rerender = true) {
     <a href="/chart?item=${d.item}" target="_blank">Price chart →</a>
     <h4>${d.at ? "Sales in this hour" : "Sales in the window"}</h4>
     <div class="row"><span>Units sold</span><span>${d.units_sold.toLocaleString()}</span></div>
-    <div class="row"><span>Mean sale price</span><span>${money(d.sale_mean)}</span></div>
+    <div class="row"><span>Median sale price</span><span>${money(d.sale_median)}</span></div>
     ${d.units_sold ? `<div class="row"><span>Range</span><span>${money(d.sale_low)} – ${money(d.sale_high)}</span></div>` : ""}
     <div class="note">${win}</div>
     <h4>${d.at ? "On the auction house at " + fmtTime(d.end) : "On the auction house now"}</h4>
@@ -419,7 +419,7 @@ async function openItem(id, rerender = true) {
         ${reagentRows(c.reagents, 0)}
         ${c.missing.length ? `<div class="src miss">No price for ${c.missing.map(esc).join(", ")}, so the cost is incomplete.</div>` : ""}
         <div class="row"><span>Reagent cost each</span><span>${money(c.unit_cost)}</span></div>
-        <div class="row"><span>Sells for</span><span>${money(c.sale_mean)}</span></div>
+        <div class="row"><span>Sells for</span><span>${money(c.sale_median)}</span></div>
         <div class="row"><span>You get after 5% AH cut</span><span>${money(c.sale_net)}</span></div>
         ${c.sale_source === "listings" ? `<div class="src">No sales in the window, so this is the q25 of its listings.</div>` : ""}
         <div class="row profit"><span>Profit each</span><span>${c.profit == null ? "–" : money(c.profit) + " (" + pct(c.margin) + ")"}</span></div></div>`;
@@ -471,8 +471,8 @@ async function runPlan(id) {
     ${p.mode === "count" && p.made > p.count ? `<div class="src">Each craft makes ${p.yield}, so ${p.crafts.toLocaleString()} crafts give ${p.made.toLocaleString()}, a few more than the ${p.count.toLocaleString()} asked for.</div>` : ""}
     <div class="row"><span>${p.mode === "count" ? "Total cost" : "Spend"}</span><span>${money(p.spend)}</span></div>
     ${p.mode === "count" ? `<div class="row"><span>Cost per item</span><span>${money(p.spend / p.made)}</span></div>` : `<div class="row"><span>Left over</span><span>${money(p.leftover)}</span></div>`}
-    <div class="row"><span>Sells for (mean ${money(p.sale_mean)} each)</span><span>${money(p.made * p.sale_mean)}</span></div>
-    <div class="row"><span>Less 5% AH cut</span><span>${money(p.revenue - p.made * p.sale_mean)}</span></div>
+    <div class="row"><span>Sells for (median ${money(p.sale_median)} each)</span><span>${money(p.made * p.sale_median)}</span></div>
+    <div class="row"><span>Less 5% AH cut</span><span>${money(p.revenue - p.made * p.sale_median)}</span></div>
     <div class="row"><span>You receive</span><span>${money(p.revenue)}</span></div>
     <div class="row profit"><span>Profit</span><span>${money(p.profit)}</span></div>
     <h4>Buy</h4>
@@ -481,7 +481,7 @@ async function runPlan(id) {
       <div class="src">${money(b.price)} each${b.warn ? ` · <span class="miss">⚠ ${warnText(b)}</span>` : b.available != null ? ` · ${b.available.toLocaleString()} listed now` : ""}</div>`).join("")}
     ${p.steps.length ? `<h4>Then craft</h4>` + p.steps.map(s => `<div class="row"><span>${s.crafts.toLocaleString()} × ${esc(s.recipe || s.name)}</span><span class="note">${s.yield !== 1 ? `makes ${s.yield} each: ${(s.crafts * s.yield).toLocaleString()}` : ""}</span></div>`).join("") : ""}
     <div class="row"><span>Finally</span><span>${p.crafts.toLocaleString()} × ${esc(p.recipe || p.name)}</span></div>
-    ${p.buys.some(b => b.warn) ? `<div class="note" style="margin-top:8px">Prices above are mean sale prices. Buying it all from what is listed right now would cost about ${money(p.ladder_spend)}, for a profit of ${money(p.ladder_profit)}.</div>` : ""}
+    ${p.buys.some(b => b.warn) ? `<div class="note" style="margin-top:8px">Prices above are median sale prices. Buying it all from what is listed right now would cost about ${money(p.ladder_spend)}, for a profit of ${money(p.ladder_profit)}.</div>` : ""}
     <div class="note" style="margin-top:6px">Profit is after the 5% auction house cut on what you sell. Buying reagents has no cut.</div></div>`;
   box.querySelectorAll("[data-item]").forEach(b => b.onclick = () => openItem(+b.dataset.item));
 }

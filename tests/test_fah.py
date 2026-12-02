@@ -543,7 +543,7 @@ class CraftTests(unittest.TestCase):
         hm = heatmap(st.db, 110, 2)
         self.assertEqual((hm["pairs"], hm["no_sales"]), (1, 1))
         (t,) = hm["tiles"]
-        self.assertEqual((t["units"], t["sale_mean"]), (1, 12000))
+        self.assertEqual((t["units"], t["sale_median"]), (1, 12000))
         # 2 lichen at their 5000 mean sale + vial: sold at 5c on the AH, cheaper than the 20c vendor.
         self.assertEqual(t["unit_cost"], 10005)
         self.assertEqual({r["id"]: r["source"] for r in t["reagents"]}, {7: "sales", 3371: "sales"})
@@ -578,7 +578,7 @@ class CraftTests(unittest.TestCase):
         p = Pricer.__new__(Pricer)
         p.names, p.vendor, p.listed = {}, {3371: 20}, {}
         p.sales = {1: {5000: 3}, 2: {400: 5}, 3: {100: 4}, 4: {50: 9}, 5: {1000: 1}}
-        p.means = {k: next(iter(v)) for k, v in p.sales.items()}
+        p.medians = {k: next(iter(v)) for k, v in p.sales.items()}
         p.recipes, p.by_product, p._memo = recipes, {}, {}
         for r in recipes:
             p.by_product.setdefault(r["product"], []).append(r)

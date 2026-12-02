@@ -95,11 +95,11 @@ A treemap of crafted items grouped by profession ("sector"). Run
   oldest); the map, the item panel and the planner then use that one gap's sales,
   and the slider shows its start and end times.
 - **Tile size** = units of the product sold. Recipes whose product had no sales are hidden.
-- **Color** = profit per item made: mean sale price minus reagent cost divided by
+- **Color** = profit per item made: median sale price minus reagent cost divided by
   the recipe's yield, as a margin of the cost (or in gold). The sale price is taken
-  net of the 5% AH cut (`AH_CUT` in `fah/craft.py`): profit = 0.95 x mean sale -
+  net of the 5% AH cut (`AH_CUT` in `fah/craft.py`): profit = 0.95 x median sale -
   reagent cost. Reagents are purchases, so they take no cut.
-- **Reagent prices** = the cheapest of three paths: buy on the AH (mean sale
+- **Reagent prices** = the cheapest of three paths: buy on the AH (median sale
   price in the window, or the q25 of its current listings if it had no sales), buy
   from an NPC vendor, or craft it, with the crafted reagent's own reagents priced
   the same way all the way down (up to 6 levels; recipe cycles are cut). Cost per
@@ -119,7 +119,7 @@ A treemap of crafted items grouped by profession ("sector"). Run
   Lichen and 100 vials). It lists how many whole crafts that takes, what to buy (AH or vendor, with
   crafted reagents broken down to what they are made from, crafted a whole number
   of times at each level), what to craft in which order, the spend (and, for gold,
-  the leftover), and revenue and profit at the mean sale price after the 5% cut. Each AH purchase is checked
+  the leftover), and revenue and profit at the median sale price after the 5% cut. Each AH purchase is checked
   against the listings up right now; when buying that many from them would cost
   over 10% more (or not enough are listed), it is flagged with the real cost.
 

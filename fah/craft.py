@@ -189,7 +189,7 @@ MAX_DEPTH = 6  # crafting chains deeper than this are not explored
 
 
 class Pricer:
-    """Prices for one window. A reagent can be bought on the AH (mean sale price, or
+    """Prices for one window. A reagent can be bought on the AH (median sale price, or
     the q25 of its listings when it had no sales), bought from a vendor, or crafted
     from its own reagents, priced the same way all the way down. The cheapest path on
     raw cost wins, with no allowance for crafting time; on a tie, buying wins."""
@@ -200,7 +200,7 @@ class Pricer:
         self.vendor = vendor_prices(db, extra_vendor)
         self.listed = listing_q25(db, house, end)
         self.sales = sales
-        self.means = {iid: weighted_mean(d) for iid, d in sales.items()}
+        self.medians = {iid: weighted_median(d) for iid, d in sales.items()}
         self.recipes = load_recipes(db) if recipes is None else recipes
         self.by_product: dict[int, list[dict]] = {}
         for r in self.recipes:
@@ -212,8 +212,8 @@ class Pricer:
 
     def market(self, iid: int):
         """(price, source) for buying on the AH, or (None, None)."""
-        if self.means.get(iid):
-            return self.means[iid], "sales"
+        if self.medians.get(iid):
+            return self.medians[iid], "sales"
         if self.listed.get(iid):
             return self.listed[iid], "listings"  # no sales in the window: q25 on sale now
         return None, None
@@ -270,13 +270,13 @@ class Pricer:
     def craft(self, r: dict) -> dict:
         """Cost and profit of one recipe, each reagent at its cheapest path.
 
-        The product is valued at its mean sale price, or the q25 of its listings when
+        The product is valued at its median sale price, or the q25 of its listings when
         it had no sales in the window (sale_source says which). unit_cost and profit are
         None when some reagent has no price at all (listed in missing)."""
         c, _ = self._recipe_cost(r, (r["product"],))
         unit_cost = c["unit_cost"]
         sold = self.sales.get(r["product"]) or {}
-        sale = self.means.get(r["product"])
+        sale = self.medians.get(r["product"])
         sale_source = "sales" if sale else "listings"
         if not sale:
             sale = self.listed.get(r["product"])
@@ -285,7 +285,7 @@ class Pricer:
         return {
             "profession": r["profession"] or "Other", "category": r["category"], "recipe": r["name"],
             "product": r["product"], "name": self.name(r["product"], r["name"]),
-            "units": sum(sold.values()), "sale_mean": round(sale, 1) if sale is not None else None,
+            "units": sum(sold.values()), "sale_median": round(sale, 1) if sale is not None else None,
             "sale_net": round(sale_net, 1) if sale_net is not None else None,
             "sale_source": sale_source, "yield": r["yield"],
             "unit_cost": round(unit_cost, 1) if unit_cost is not None else None,
@@ -359,7 +359,7 @@ def item_detail(db: sqlite3.Connection, house: int, item_id: int, hours: float |
            "start": pairs[0][0] if pairs else None,
            "name": pricer.name(item_id) if pricer else None,
            "units_sold": sum(sold.values()),
-           "sale_mean": weighted_mean(sold), "sale_low": min(sold) if sold else None,
+           "sale_median": weighted_median(sold), "sale_low": min(sold) if sold else None,
            "sale_high": max(sold) if sold else None,
            "vendor_price": pricer.vendor.get(item_id) if pricer else None,
            "listing_q25": pricer.listed.get(item_id) if pricer else None,
@@ -412,7 +412,7 @@ def plan(db: sqlite3.Connection, house: int, item_id: int, budget: float | None 
     Uses the cheapest recipe for the item and each reagent's cheapest path. Crafted
     reagents are expanded into what to buy for them, with whole crafts at every level
     (a recipe that makes 2 is still crafted a whole number of times). Purchases are
-    costed at the same prices as the heatmap: mean sale on the AH, or the vendor price.
+    costed at the same prices as the heatmap: median sale on the AH, or the vendor price.
     Revenue and profit are net of the AH cut on the sale."""
     times = snapshot_times(db, house)
     pairs = window(times, hours, at)
@@ -437,7 +437,7 @@ def plan(db: sqlite3.Connection, house: int, item_id: int, budget: float | None 
     options = complete
     best = min(options, key=lambda c: c["unit_cost"])
     out.update({"name": best["name"], "recipe": best["recipe"], "profession": best["profession"],
-                "yield": best["yield"], "sale_mean": best["sale_mean"], "sale_net": best["sale_net"],
+                "yield": best["yield"], "sale_median": best["sale_median"], "sale_net": best["sale_net"],
                 "sale_source": best["sale_source"]})
 
     def expand(reagents: list[dict], crafts: int, buys: dict, steps: dict) -> None:
@@ -481,7 +481,7 @@ def plan(db: sqlite3.Connection, house: int, item_id: int, budget: float | None 
     out["made"] = made
     out["spend"] = round(spend, 1)
     out["leftover"] = round(budget - spend, 1) if budget else None
-    revenue = made * net(best["sale_mean"]) if best["sale_mean"] is not None else None
+    revenue = made * net(best["sale_median"]) if best["sale_median"] is not None else None
     out["revenue"] = round(revenue, 1) if revenue is not None else None
     out["profit"] = round(revenue - spend, 1) if revenue is not None else None
     # Compare each AH purchase with what is listed right now.

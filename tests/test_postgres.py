@@ -76,7 +76,7 @@ class PostgresTests(unittest.TestCase):
         get = lambda p: json.loads(urllib.request.urlopen(base + p).read())  # noqa: E731
         hm = get("/api/heatmap?hours=2")
         (t,) = hm["tiles"]
-        self.assertEqual((t["name"], t["units"], t["sale_mean"]), ("Cerulean Dye", 1, 12000))
+        self.assertEqual((t["name"], t["units"], t["sale_median"]), ("Cerulean Dye", 1, 12000))
         self.assertEqual(get("/api/search?q=cerul")[0]["id"], 9)
         self.assertEqual(len(get("/api/series?item=9")["points"]), 2)
         self.assertEqual(get("/api/status")["snapshots"], 2)
