@@ -26,7 +26,13 @@ fi
 echo "== Opening port $PORT_PUBLIC in the VM firewall"
 # Oracle's Ubuntu images ship iptables rules that reject everything but SSH.
 if ! iptables -C INPUT -p tcp --dport "$PORT_PUBLIC" -j ACCEPT 2>/dev/null; then
-  iptables -I INPUT 6 -p tcp -m state --state NEW --dport "$PORT_PUBLIC" -j ACCEPT
+  # Insert before the image's catch-all REJECT rule (or append if there is none).
+  n=$(iptables -L INPUT --line-numbers -n | awk '$2=="REJECT"{print $1; exit}')
+  if [ -n "$n" ]; then
+    iptables -I INPUT "$n" -p tcp -m state --state NEW --dport "$PORT_PUBLIC" -j ACCEPT
+  else
+    iptables -A INPUT -p tcp -m state --state NEW --dport "$PORT_PUBLIC" -j ACCEPT
+  fi
   if command -v netfilter-persistent >/dev/null; then netfilter-persistent save; fi
 fi
 

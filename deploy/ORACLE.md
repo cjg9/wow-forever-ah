@@ -4,6 +4,24 @@ The service (`python -m fah serve` in Docker) runs the web app and the hourly
 collector in one container, with the SQLite database on the VM's disk. Oracle's
 Always Free tier includes a small VM that stays on around the clock at no cost.
 
+## Quick way: one script in Oracle Cloud Shell (about 10 minutes)
+
+1. Sign in to https://cloud.oracle.com and open **Cloud Shell** (the `>_` icon at
+   the top right of the console).
+2. In the Cloud Shell bar, open its menu and choose **Upload**, then pick
+   `deploy/oracle-cloudshell.sh` from the project folder.
+3. Run `bash oracle-cloudshell.sh`.
+
+It creates the network (SSH and port 80 open) and an Always Free Ubuntu VM, then
+prints a read-only deploy key: add it at
+https://github.com/cjg9/wow-forever-ah/settings/keys/new and press Enter. It then
+installs the service on the VM, where you type the Blizzard client ID and secret
+when asked (they stay on the VM). It ends by printing the site address. If Ampere
+capacity is full everywhere it falls back to the E2.1.Micro shape; if that is full
+too, run it again later. `bash ~/fah-ssh.sh` in Cloud Shell opens a shell on the VM.
+
+The manual steps below do the same thing by hand.
+
 ## 1. Create the account and the VM (about 15 minutes)
 
 1. Sign up at https://www.oracle.com/cloud/free/. A card is asked for to verify
