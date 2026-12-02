@@ -101,7 +101,7 @@ class PgConnection:
         # The host may be a comma list (e.g. two possible pooler names): first that works.
         hosts = (u.netloc.rpartition("@")[2].rsplit(":", 1)[0] if u.port else
                  u.netloc.rpartition("@")[2]).split(",")
-        err = None
+        errors = []
         for host in hosts:
             try:
                 self.raw = pg8000.dbapi.connect(
@@ -111,9 +111,9 @@ class PgConnection:
                     ssl_context=ssl_ctx, timeout=60, application_name="fah")
                 break
             except Exception as e:  # wrong host, auth refused: try the next one
-                err = e
+                errors.append(f"{host}: {e}")
         else:
-            raise err
+            raise ConnectionError("could not connect to Postgres: " + " | ".join(errors))
         self.raw.autocommit = autocommit
         self.is_pg = True
 
