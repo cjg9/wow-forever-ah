@@ -6,6 +6,10 @@
       "includeFiles": "fah/**"
     }
   },
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
-  "crons": [{ "path": "/api/collect", "schedule": "17 6 * * *" }]
+  "crons": [
+    {
+      "path": "/api/collect",
+      "schedule": "17 6 * * *"
+    }
+  ]
 }
