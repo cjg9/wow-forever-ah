@@ -30,12 +30,41 @@ CREATE TABLE IF NOT EXISTS auction_items (
     PRIMARY KEY (house_id, ts, item_id)
 );
 CREATE INDEX IF NOT EXISTS auction_items_item ON auction_items(item_id, house_id, ts);
+-- Small key/value settings, e.g. when the hosted collector last ran.
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 -- Every profession recipe from Blizzard's static API (python -m fah recipes --all).
 -- reagents is JSON {item_id: quantity}; yield is the average number of items made.
 CREATE TABLE IF NOT EXISTS recipes (
     recipe_id INTEGER PRIMARY KEY, name TEXT, profession TEXT, category TEXT,
     product INTEGER, yield REAL, reagents TEXT, fetched INTEGER
 );
+"""
+
+# The same tables on Postgres (hosted use; see fah/db.py). Listing blobs are stored
+# already compressed, so the column is set to skip Postgres' own compression attempt.
+SCHEMA_PG = """
+CREATE TABLE IF NOT EXISTS prices (
+    house_id INTEGER, ts BIGINT, item_key TEXT, item_id INTEGER,
+    listings INTEGER, quantity BIGINT, min_price BIGINT, p25 BIGINT,
+    median_price BIGINT, market BIGINT, est_sold_per_day DOUBLE PRECISION,
+    PRIMARY KEY (house_id, item_key, ts)
+);
+CREATE INDEX IF NOT EXISTS prices_ts ON prices(house_id, ts);
+CREATE TABLE IF NOT EXISTS items (
+    item_id INTEGER PRIMARY KEY, name TEXT, quality TEXT,
+    sell_price BIGINT, purchase_price BIGINT, missing INTEGER DEFAULT 0, fetched BIGINT
+);
+CREATE TABLE IF NOT EXISTS auction_items (
+    house_id INTEGER, ts BIGINT, item_id INTEGER, listings INTEGER, units BIGINT, data BYTEA,
+    PRIMARY KEY (house_id, ts, item_id)
+);
+ALTER TABLE auction_items ALTER COLUMN data SET STORAGE EXTERNAL;
+CREATE INDEX IF NOT EXISTS auction_items_item ON auction_items(item_id, house_id, ts);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS recipes (
+    recipe_id INTEGER PRIMARY KEY, name TEXT, profession TEXT, category TEXT,
+    product INTEGER, yield DOUBLE PRECISION, reagents TEXT, fetched BIGINT
+)
 """
 
 # --- listing blobs -------------------------------------------------------------------
@@ -76,8 +105,18 @@ def _unpack(blob: bytes) -> list:
 
 class Store:
     def __init__(self, path: str, migrate: bool = True):
+        from .db import connect, is_pg
+        self.pg = is_pg(path)
+        if self.pg:  # hosted: Postgres URL
+            self.db = connect(path)
+            # Create tables only once: DDL takes locks that would wait on the web app's reads.
+            if self.db.execute("SELECT to_regclass('recipes')").fetchone()[0] is None:
+                self.db.executescript(SCHEMA_PG)
+            else:
+                self.db.commit()
+            return
         new = path == ":memory:" or not Path(path).exists() or Path(path).stat().st_size == 0
-        self.db = sqlite3.connect(path, timeout=30)
+        self.db = connect(path)
         if new:  # must be set before the first table exists; lets prune() return space
             self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
         if path != ":memory:":
@@ -86,6 +125,14 @@ class Store:
         self.db.executescript(SCHEMA)
         if migrate and not new:
             self.migrate()
+
+    def get_meta(self, key: str) -> str | None:
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, str(value)))
+        self.db.commit()
 
     # --- storage upkeep -----------------------------------------------------------
     def _tables(self) -> set[str]:
@@ -97,6 +144,8 @@ class Store:
         Moves the legacy uncompressed `auctions` rows into compressed `auction_items`,
         repacks format-1 blobs as format 2, rebuilds `prices` WITHOUT ROWID, drops the
         unused prices index and the old last_snapshot table, then VACUUMs once."""
+        if self.pg:
+            return False
         changed = False
         tables = self._tables()
         if "auctions" in tables:
@@ -151,7 +200,7 @@ class Store:
             self.db.execute("DELETE FROM auction_items WHERE house_id=? AND ts<?", (house, limit))
             self.db.execute("DELETE FROM prices WHERE house_id=? AND ts<?", (house, limit))
         self.db.commit()
-        if dropped:
+        if dropped and not self.pg:
             self.db.execute("PRAGMA incremental_vacuum")
             self.db.commit()
         return dropped

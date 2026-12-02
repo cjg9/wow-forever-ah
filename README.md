@@ -161,7 +161,29 @@ blobs are repacked, `prices` is rebuilt, and the file is vacuumed. On CJ's copy
 that took 4 seconds and shrank 52 MB to 22 MB with identical heatmap output.
 Expect roughly 70 MB at steady state (24 hourly snapshots of house 110).
 
-## Deploying as a live service
+## Live on Vercel (hosted)
+
+The live site runs on Vercel's free plan with a free Supabase Postgres database:
+
+* `api/index.py` serves every page and JSON endpoint (the same code as
+  `python -m fah web`), reading from Postgres. `vercel.json` routes all paths to it.
+* `GET /api/collect` runs one collection round: fetch house 110, save the compressed
+  snapshot, drop snapshots older than 24 hours, look up new item names, and on an
+  empty database import the recipes first. It runs at most once per 10 minutes
+  however often it is called. Supabase's `pg_cron` calls it every hour (Vercel's
+  free cron, also configured, only runs once a day).
+* Storage: `fah/db.py` lets the same SQLite-style SQL run on Postgres (pure-Python
+  `pg8000` driver). Tables live in a `fah` schema that only the app's own database
+  role (`fah_app`) can use; Supabase's public Data API cannot see them.
+
+Vercel environment variables: `DATABASE_URL` (Supabase transaction pooler, port
+6543, user `fah_app.<project-ref>`), `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET`,
+and optionally `FAH_HOUSES` (110), `FAH_RETENTION_HOURS` (24), `FAH_LOOKUP_SECONDS` (60).
+
+Tests for the Postgres path run when `FAH_TEST_PG` points at a scratch database:
+`FAH_TEST_PG=postgresql://user@host:5432/db python -m pytest`.
+
+## Self-hosting with Docker (alternative)
 
 `python -m fah serve` runs everything a host needs in one process: the web app
 on `$PORT` and the collector on a background thread, writing to one SQLite file.

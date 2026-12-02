@@ -3,7 +3,7 @@ name = "forever-ah"
 version = "0.1.0"
 description = "Find gold-making opportunities on the WoW: Forever auction houses"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["pg8000>=1.31,<2"]  # only imported for a Postgres DATABASE_URL
 
 [project.scripts]
 fah = "fah.cli:main"

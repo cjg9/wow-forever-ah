@@ -1,0 +1,7 @@
+tests/
+deploy/
+Dockerfile
+.dockerignore
+collect.bat
+*.sqlite*
+charts/

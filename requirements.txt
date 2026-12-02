@@ -1,3 +1,5 @@
-# The service (python -m fah serve) uses only the Python 3.11+ standard library.
+# Local use (python -m fah ...) needs only the Python 3.11+ standard library.
+# The hosted version (Vercel + Postgres) also needs the pure-Python Postgres driver:
+pg8000>=1.31,<2
 # Optional, for 'python -m fah plot' charts only:
 # matplotlib>=3.8

@@ -117,3 +117,44 @@ def start_collector(cfg: Config, houses: list[int], every_minutes: int,
     t = threading.Thread(target=run, name="collector", daemon=True)
     t.start()
     return t, stop
+
+
+def collect_once(db_path: str, house: int, min_gap: int = 600, client=None) -> dict:
+    """One collection round on request (hosted: an hourly scheduler calls /api/collect).
+
+    Runs at most once per `min_gap` seconds however often it is called, so the public
+    endpoint can't be used to hammer Blizzard's API. A fresh database first gets the
+    profession recipes. Returns the round's log lines."""
+    import os
+    from .api import ForeverClient
+    from .config import load_config
+    from .pipeline import fetch
+    cfg = load_config()
+    cfg.db_path = db_path
+    start = time.time()
+    store = Store(db_path)
+    try:
+        last = int(store.get_meta("collect_started") or 0)
+        if start - last < min_gap:
+            return {"ran": False, "reason": f"last round started {int(start - last)}s ago; "
+                    f"rounds run at most every {min_gap // 60} min"}
+        store.set_meta("collect_started", int(start))
+        client = client or ForeverClient(cfg)
+        lines: list[str] = []
+        log = lambda *a, **k: lines.append(" ".join(str(x).strip() for x in a))  # noqa: E731
+        if not store.db.execute("SELECT count(*) FROM recipes").fetchone()[0]:
+            from .recipes import import_all
+            client._auth()
+            import_all(client, store, workers=16, log=log)
+        budget = float(os.environ.get("FAH_LOOKUP_SECONDS", "60"))
+        if time.time() - start < 150:
+            fetch(client, store, cfg, [house], 5000, log=log, lookup_seconds=budget, workers=8)
+        else:
+            lines.append("recipes imported; the next round collects listings")
+        took = round(time.time() - start, 1)
+        store.set_meta("collect_done", int(time.time()))
+        store.set_meta("collect_log", " | ".join(lines)[:2000])
+        STATE.update(rounds=STATE["rounds"] + 1, last_round=int(start), last_line=" | ".join(lines))
+        return {"ran": True, "took_seconds": took, "log": lines}
+    finally:
+        store.db.close()

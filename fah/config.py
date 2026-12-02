@@ -116,7 +116,9 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     cfg.client_secret = os.environ.get("BLIZZARD_CLIENT_SECRET") or cfg.client_secret
     cfg.region = os.environ.get("FAH_REGION") or cfg.region
     # Deployment settings, so a host can configure everything without a config file.
-    cfg.db_path = os.environ.get("FAH_DB") or cfg.db_path
+    hosted = os.environ.get("DATABASE_URL", "")
+    cfg.db_path = os.environ.get("FAH_DB") or (hosted if hosted.startswith(("postgres://", "postgresql://"))
+                                               else "") or cfg.db_path
     if os.environ.get("FAH_HOUSES"):
         cfg.houses = [int(x) for x in os.environ["FAH_HOUSES"].split(",") if x.strip()]
     if os.environ.get("FAH_RETENTION_HOURS"):
