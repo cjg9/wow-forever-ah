@@ -151,9 +151,19 @@ which is still readable. `fah.store` has the readers (`snapshot_listings`,
 `prices` holds per-item summaries per snapshot (a `WITHOUT ROWID` table, so no
 duplicate index), `items` holds cached names and `recipes` the imported recipes.
 
-Only the last 24 hours of snapshots are kept; each house's newest snapshot is
-always kept, even after a long outage. The database uses incremental auto-vacuum,
-so pruned space is handed back to the file system.
+Only the last 24 hours of snapshots are kept in those tables (what the app reads);
+each house's newest snapshot is always kept, even after a long outage. The database
+uses incremental auto-vacuum, so pruned space is handed back to the file system.
+
+**7-day archive (for later analysis; the app does not read it yet).** Every saved
+snapshot also goes into the `archive` table, kept for 7 days (`FAH_ARCHIVE_DAYS`,
+0 turns it off). Each UTC day's first snapshot is stored whole and the rest only as
+the listings added or changed and the auction ids gone since the snapshot before,
+lzma-compressed: about 1.1 MB for a full house-110 snapshot and 0.4 to 0.8 MB an
+hour after that, so roughly 120 MB for 7 days. Days are dropped whole, once all of
+their snapshots are past the cutoff. Read it back with
+`fah.store.archive_times(db, house)` and `archive_listings(db, house, ts)`, which
+rebuild the full listings of any archived snapshot.
 
 Opening an older database with this version upgrades it once, automatically:
 the uncompressed `auctions` rows from 1 Dec 2026 move into `auction_items`, old
@@ -179,7 +189,8 @@ The live site runs on Vercel's free plan with a free Supabase Postgres database:
 
 Vercel environment variables: `DATABASE_URL` (Supabase transaction pooler, port
 6543, user `fah_app.<project-ref>`), `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET`,
-and optionally `FAH_HOUSES` (110), `FAH_RETENTION_HOURS` (24), `FAH_LOOKUP_SECONDS` (60).
+and optionally `FAH_HOUSES` (110), `FAH_RETENTION_HOURS` (24), `FAH_ARCHIVE_DAYS` (7),
+`FAH_LOOKUP_SECONDS` (60).
 
 Tests for the Postgres path run when `FAH_TEST_PG` points at a scratch database:
 `FAH_TEST_PG=postgresql://user@host:5432/db python -m pytest`.
@@ -200,6 +211,7 @@ Settings come from environment variables, so no config file is needed:
 | `FAH_DB` | `fah.sqlite` (`/data/fah.sqlite` in Docker) | Database path. Must be on persistent disk |
 | `FAH_HOUSES` | `110` | Houses to collect; the first is shown |
 | `FAH_RETENTION_HOURS` | `24` | Snapshots older than this are deleted (0 keeps all) |
+| `FAH_ARCHIVE_DAYS` | `7` | Days of compact snapshot archive kept for later analysis (0 = no archive) |
 | `FAH_COLLECT_MINUTES` | `60` | Minutes between collection rounds |
 | `PORT`, `FAH_HOST` | `8765`, `0.0.0.0` | Where the web app listens |
 

@@ -226,6 +226,41 @@ class StoreAndPipelineTests(unittest.TestCase):
         self.assertEqual(snapshot_times(self.store.db, 110), [100_000])
         self.assertEqual(self.store.prune(0, now=10**7), 0)      # 0 keeps everything
 
+    def test_archive_rebuilds_every_snapshot_and_keeps_7_days(self):
+        from fah.store import archive_listings, archive_times, snapshot_listings
+        day = 86400
+        snaps = [  # (ts, auctions): same-day changes, a new day, a pet-style item key
+            (10 * day + 100, [auction(1, 7, 100, 5), auction(2, 7, 120, 3), auction(3, 8, 50, 1, "SHORT")]),
+            (10 * day + 3700, [auction(1, 7, 100, 4), auction(3, 8, 50, 1, "SHORT"), auction(4, 9, 999)]),
+            (10 * day + 7300, [auction(4, 9, 999), auction(5, 7, 90, 2, "MEDIUM", commodity=False)]),
+            (11 * day + 60, [auction(4, 9, 999), auction(6, 82800, 5000, 1, "LONG", commodity=False)]),
+            (11 * day + 3660, [auction(6, 82800, 5000, 1, "LONG", commodity=False)]),
+        ]
+        snaps[3][1][1]["item"]["pet_species_id"] = 42
+        snaps[4][1][0]["item"]["pet_species_id"] = 42
+        expected = {}
+        for ts, auctions in snaps:
+            ingest(self.store, 110, auctions, ts, archive=True)
+            expected[ts] = sorted(snapshot_listings(self.store.db, 110, ts), key=lambda r: r[1])
+        kinds = [k for (k,) in self.store.db.execute("SELECT kind FROM archive ORDER BY ts")]
+        self.assertEqual(kinds, ["full", "delta", "delta", "full", "delta"])
+        self.assertEqual(archive_times(self.store.db, 110), [ts for ts, _ in snaps])
+        for ts, _ in snaps:
+            self.assertEqual([tuple(r) for r in archive_listings(self.store.db, 110, ts)],
+                             [tuple(r) for r in expected[ts]], ts)
+        # Unchanged data is not archived again.
+        self.assertIsNone(ingest(self.store, 110, snaps[-1][1], 11 * day + 7000, archive=True))
+        self.assertEqual(len(archive_times(self.store.db, 110)), 5)
+        # A day goes only once all of it is past the cutoff; the latest day always stays.
+        self.assertEqual(self.store.prune_archive(7, now=17 * day + 7300), 0)
+        self.assertEqual(self.store.prune_archive(7, now=17 * day + 7301), 3)
+        self.assertEqual(archive_times(self.store.db, 110), [11 * day + 60, 11 * day + 3660])
+        self.assertEqual(self.store.prune_archive(7, now=40 * day), 0)
+        self.assertEqual(len(archive_listings(self.store.db, 110, 11 * day + 3660)), 1)
+        # The app's own tables still keep only their retention.
+        self.store.prune(24, now=11 * day + 3660)
+        self.assertEqual(self.store.db.execute("SELECT count(DISTINCT ts) FROM auction_items").fetchone()[0], 4)
+
     def test_item_lookups_resume_and_record_misses(self):
         from fah.pipeline import lookup_items
         ingest(self.store, 110, [auction(i, 100 + i, 50, 1) for i in range(5)], 1000)

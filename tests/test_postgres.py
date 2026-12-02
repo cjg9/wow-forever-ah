@@ -26,7 +26,7 @@ def auction(aid, item, unit, qty=1, tl="VERY_LONG"):
 class PostgresTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(URL)
-        for t in ("prices", "auction_items", "items", "recipes", "meta"):
+        for t in ("prices", "auction_items", "items", "recipes", "meta", "archive"):
             self.store.db.execute(f"DELETE FROM {t}")
         self.store.db.commit()
 
@@ -52,6 +52,27 @@ class PostgresTests(unittest.TestCase):
         self.store.set_meta("x", 5)
         self.store.set_meta("x", 6)
         self.assertEqual(self.store.get_meta("x"), "6")
+
+    def test_archive_on_postgres(self):
+        from fah.store import archive_listings, archive_times, snapshot_listings
+        # An existing database from before the archive gets the table on next open.
+        self.store.db.execute("DROP TABLE archive")
+        self.store.db.commit()
+        self.store.db.close()
+        self.store = Store(URL)
+        day, expected = 86400, {}
+        for ts, auctions in ((day + 10, [auction(1, 7, 100, 5), auction(2, 8, 20, 2)]),
+                             (day + 3610, [auction(1, 7, 100, 4), auction(3, 9, 7)]),
+                             (2 * day + 10, [auction(3, 9, 7)])):
+            ingest(self.store, 110, auctions, ts, archive=True)
+            expected[ts] = sorted(snapshot_listings(self.store.db, 110, ts), key=lambda r: r[1])
+        self.assertEqual([k for (k,) in self.store.db.execute("SELECT kind FROM archive ORDER BY ts")],
+                         ["full", "delta", "full"])
+        for ts in expected:
+            self.assertEqual([tuple(r) for r in archive_listings(self.store.db, 110, ts)],
+                             [tuple(r) for r in expected[ts]])
+        self.assertEqual(self.store.prune_archive(7, now=8 * day + 3611), 2)
+        self.assertEqual(archive_times(self.store.db, 110), [2 * day + 10])
 
     def test_web_endpoints_and_collect(self):
         st = self.store

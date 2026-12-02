@@ -27,10 +27,11 @@ def same_as_previous(prev: dict[int, tuple], listings) -> bool:
 
 
 def ingest(store: Store, house_id: int, auctions: list[dict], ts: int,
-           skip_unchanged: bool = True) -> dict[str, ItemStats] | None:
+           skip_unchanged: bool = True, archive: bool = False) -> dict[str, ItemStats] | None:
     """Summarize one house snapshot, estimate sales against the previous one, and save it.
 
-    Returns None without saving when the data is identical to the last snapshot."""
+    Returns None without saving when the data is identical to the last snapshot.
+    With archive, the snapshot also goes into the long-term archive."""
     listings = normalize(auctions)
     prev_ts, prev = store.previous_snapshot(house_id)
     if skip_unchanged and prev_ts and same_as_previous(prev, listings):
@@ -42,6 +43,8 @@ def ingest(store: Store, house_id: int, auctions: list[dict], ts: int,
             for key, st in stats.items():
                 st.est_sold_per_day = sales.get(key, 0.0)
     store.save_snapshot(house_id, ts, stats, listings)
+    if archive:
+        store.archive_snapshot(house_id, ts, listings, prev_ts, prev)
     return stats
 
 
@@ -62,7 +65,7 @@ def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
         if not auctions:
             log(f"  {cfg.label(hid)}: no auctions (Hardcore houses report none)")
             continue
-        stats = ingest(store, hid, auctions, ts)
+        stats = ingest(store, hid, auctions, ts, archive=cfg.archive_days > 0)
         if stats is None:
             prev_ts, _ = store.previous_snapshot(hid)
             log(f"  {cfg.label(hid)}: unchanged since {time.strftime('%H:%M', time.localtime(prev_ts))}, not saved")
@@ -72,6 +75,9 @@ def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
     dropped = store.prune(cfg.retention_hours)
     if dropped:
         log(f"  dropped {dropped} snapshot(s) older than {cfg.retention_hours:g}h")
+    archived = store.prune_archive(cfg.archive_days)
+    if archived:
+        log(f"  dropped {archived} archived snapshot(s) older than {cfg.archive_days:g} days")
     # Look up items even when the snapshot was unchanged, so the items table keeps
     # filling in across rounds instead of only when the AH data refreshes.
     houses_seen = [h for h in wanted if h in known and store.latest_ts(h) is not None]

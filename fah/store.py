@@ -10,6 +10,11 @@ from pathlib import Path
 
 from .stats import ItemStats, Listing
 
+try:
+    import lzma
+except ImportError:  # some Python builds lack it; the archive falls back to zlib
+    lzma = None
+
 SCHEMA = """
 -- Per-item aggregates per snapshot. WITHOUT ROWID: the primary key is the table,
 -- so there is no second copy of every row in a separate index.
@@ -30,6 +35,12 @@ CREATE TABLE IF NOT EXISTS auction_items (
     PRIMARY KEY (house_id, ts, item_id)
 );
 CREATE INDEX IF NOT EXISTS auction_items_item ON auction_items(item_id, house_id, ts);
+-- Archive of every saved snapshot's listings, kept longer than the tables above (7 days
+-- by default) for later analysis; the app itself never reads it. See archive_snapshot.
+CREATE TABLE IF NOT EXISTS archive (
+    house_id INTEGER, ts INTEGER, base_ts INTEGER, kind TEXT, auctions INTEGER, data BLOB,
+    PRIMARY KEY (house_id, ts)
+);
 -- Small key/value settings, e.g. when the hosted collector last ran.
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 -- Every profession recipe from Blizzard's static API (python -m fah recipes --all).
@@ -65,6 +76,14 @@ CREATE TABLE IF NOT EXISTS recipes (
     recipe_id INTEGER PRIMARY KEY, name TEXT, profession TEXT, category TEXT,
     product INTEGER, yield DOUBLE PRECISION, reagents TEXT, fetched BIGINT
 )
+"""
+
+SCHEMA_PG_ARCHIVE = """
+CREATE TABLE IF NOT EXISTS archive (
+    house_id INTEGER, ts BIGINT, base_ts BIGINT, kind TEXT, auctions INTEGER, data BYTEA,
+    PRIMARY KEY (house_id, ts)
+);
+ALTER TABLE archive ALTER COLUMN data SET STORAGE EXTERNAL
 """
 
 # --- listing blobs -------------------------------------------------------------------
@@ -112,8 +131,9 @@ class Store:
             # Create tables only once: DDL takes locks that would wait on the web app's reads.
             if self.db.execute("SELECT to_regclass('recipes')").fetchone()[0] is None:
                 self.db.executescript(SCHEMA_PG)
-            else:
-                self.db.commit()
+            if self.db.execute("SELECT to_regclass('archive')").fetchone()[0] is None:
+                self.db.executescript(SCHEMA_PG_ARCHIVE)
+            self.db.commit()
             return
         new = path == ":memory:" or not Path(path).exists() or Path(path).stat().st_size == 0
         self.db = connect(path)
@@ -223,6 +243,47 @@ class Store:
              for iid, rows in by_item.items()])
         self.db.commit()
 
+    def archive_snapshot(self, house_id: int, ts: int, listings: list[Listing],
+                         prev_ts: int = 0, prev: dict[int, tuple] | None = None) -> str:
+        """Add a snapshot to the long-term archive. prev is the previous saved snapshot
+        ({auction_id: (key, qty, time_left, item_id, unit_price)}, as previous_snapshot
+        returns); when it is also the newest archived one and from the same UTC day, only
+        the changes are stored. Returns "full" or "delta"."""
+        rows = [(l.item_id, l.auction_id, l.key, l.quantity, l.unit_price, l.time_left) for l in listings]
+        last = self.db.execute("SELECT ts, base_ts FROM archive WHERE house_id=? ORDER BY ts DESC LIMIT 1",
+                               (house_id,)).fetchone()
+        delta = bool(prev) and last is not None and last[0] == prev_ts and last[1] // 86400 == ts // 86400
+        if delta:
+            put = [r for r in rows if prev.get(r[1]) != (r[2], r[3], r[5], r[0], r[4])]
+            gone = set(prev) - {r[1] for r in rows}
+            kind, base, obj = "delta", last[1], {"put": _pack_block(put), "del": _deltas(list(gone))}
+        else:
+            kind, base, obj = "full", ts, _pack_block(rows)
+        self.db.execute("INSERT OR REPLACE INTO archive VALUES (?,?,?,?,?,?)",
+                        (house_id, ts, base, kind, len(rows), _pack_archive(obj)))
+        self.db.commit()
+        return kind
+
+    def prune_archive(self, days: float, now: int | None = None) -> int:
+        """Drop archived snapshots older than `days` (0 keeps all). A day is dropped only
+        as a whole, once every snapshot in it is older than the cutoff, because later
+        snapshots of a day are stored as changes from its first. Returns rows dropped."""
+        if not days or days <= 0:
+            return 0
+        cutoff = int((now or time.time()) - days * 86400)
+        dropped = 0
+        for (house,) in self.db.execute("SELECT DISTINCT house_id FROM archive").fetchall():
+            keep = self.db.execute("SELECT MIN(base_ts) FROM archive WHERE house_id=? AND ts>=?",
+                                   (house, cutoff)).fetchone()[0]
+            if keep is None:  # nothing recent: keep the newest day anyway
+                keep = self.db.execute("SELECT base_ts FROM archive WHERE house_id=? ORDER BY ts DESC "
+                                       "LIMIT 1", (house,)).fetchone()[0]
+            dropped += self.db.execute("SELECT count(*) FROM archive WHERE house_id=? AND base_ts<?",
+                                       (house, keep)).fetchone()[0]
+            self.db.execute("DELETE FROM archive WHERE house_id=? AND base_ts<?", (house, keep))
+        self.db.commit()
+        return dropped
+
     def previous_snapshot(self, house_id: int) -> tuple[int, dict[int, tuple]]:
         """Latest stored listings as {auction_id: (key, qty, time_left, item_id, unit_price)}."""
         ts = latest_snapshot(self.db, house_id)
@@ -320,6 +381,80 @@ class Store:
 
 
 # --- raw listing readers (work on any connection, e.g. the web app's read-only one) ---
+# --- archive ---------------------------------------------------------------------------
+# One row per saved snapshot, kept for FAH_ARCHIVE_DAYS (7) while the tables the app
+# reads keep only 24 hours. To stay small, the first snapshot of each UTC day is stored
+# whole ("full") and the rest of that day only as changes from the snapshot before
+# ("delta": listings added or changed, auction ids gone). That is about 0.5 MB an hour
+# for house 110 instead of 1.6 MB. archive_listings() rebuilds any archived snapshot.
+#
+# data = b"x" + lzma(JSON) (b"z" + zlib(JSON) where Python has no lzma). Columns of a listing block: [auction_id deltas, item_ids,
+# item_keys (0 when the key is just the item id), quantities, unit_prices, time_left codes].
+# full: listing block. delta: {"put": listing block, "del": auction_id deltas}.
+def _pack_block(rows: list) -> list:
+    rows = sorted(rows, key=lambda r: r[1])
+    aids, prev = [], 0
+    for r in rows:
+        aids.append(r[1] - prev)
+        prev = r[1]
+    return [aids, [r[0] for r in rows], [0 if r[2] == str(r[0]) else r[2] for r in rows],
+            [r[3] for r in rows], [r[4] for r in rows], [_TL_CODE.get(r[5], r[5]) for r in rows]]
+
+
+def _unpack_block(cols: list) -> list:
+    out, aid = [], 0
+    for k, (d, iid, key, qty, unit, tl) in enumerate(zip(*cols)):
+        aid += d
+        out.append((iid, aid, str(iid) if key == 0 else key, qty, unit,
+                    TIME_LEFT[tl] if isinstance(tl, int) else tl))
+    return out
+
+
+def _deltas(xs: list[int]) -> list[int]:
+    xs = sorted(xs)
+    return [x - (xs[i - 1] if i else 0) for i, x in enumerate(xs)]
+
+
+def _pack_archive(obj) -> bytes:
+    raw = json.dumps(obj, separators=(",", ":")).encode()
+    if lzma is None:
+        return b"z" + zlib.compress(raw, 9)
+    return b"x" + lzma.compress(raw, preset=6)
+
+
+def _unpack_archive(blob: bytes):
+    blob = bytes(blob)
+    if blob[:1] == b"x":
+        return json.loads(lzma.decompress(blob[1:]))
+    return json.loads(zlib.decompress(blob[1:]))
+
+
+def archive_times(db: sqlite3.Connection, house_id: int) -> list[int]:
+    """Times of archived snapshots, oldest first."""
+    return [r[0] for r in db.execute("SELECT ts FROM archive WHERE house_id=? ORDER BY ts", (house_id,))]
+
+
+def archive_listings(db: sqlite3.Connection, house_id: int, ts: int) -> list[tuple]:
+    """(item_id, auction_id, item_key, quantity, unit_price, time_left) for an archived
+    snapshot, rebuilt from its day's full snapshot and the changes since."""
+    row = db.execute("SELECT base_ts FROM archive WHERE house_id=? AND ts=?", (house_id, ts)).fetchone()
+    if row is None:
+        raise KeyError(f"no archived snapshot at {ts} for house {house_id}")
+    state: dict[int, tuple] = {}
+    for kind, blob in db.execute("SELECT kind, data FROM archive WHERE house_id=? AND base_ts=? "
+                                 "AND ts<=? ORDER BY ts", (house_id, row[0], ts)):
+        obj = _unpack_archive(blob)
+        if kind == "full":
+            state = {r[1]: r for r in _unpack_block(obj)}
+            continue
+        aid = 0
+        for d in obj["del"]:
+            aid += d
+            state.pop(aid, None)
+        state.update({r[1]: r for r in _unpack_block(obj["put"])})
+    return sorted(state.values(), key=lambda r: r[1])
+
+
 def snapshot_times(db: sqlite3.Connection, house_id: int, since: int = 0) -> list[int]:
     """Times of saved snapshots with raw listings, oldest first."""
     return [r[0] for r in db.execute(

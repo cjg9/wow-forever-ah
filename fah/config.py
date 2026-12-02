@@ -30,6 +30,9 @@ class Config:
     db_path: str = "fah.sqlite"
     # Snapshots older than this are deleted after each collection round (0 keeps all).
     retention_hours: float = 24
+    # Every saved snapshot is also archived, compactly, for this many days for later
+    # analysis (the app reads only the last retention_hours). 0 turns the archive off.
+    archive_days: float = 7
     # Minutes between collection rounds (collect, and serve's built-in collector).
     collect_minutes: int = 60
     recipes_path: str = "recipes.json"
@@ -123,6 +126,8 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         cfg.houses = [int(x) for x in os.environ["FAH_HOUSES"].split(",") if x.strip()]
     if os.environ.get("FAH_RETENTION_HOURS"):
         cfg.retention_hours = float(os.environ["FAH_RETENTION_HOURS"])
+    if os.environ.get("FAH_ARCHIVE_DAYS"):
+        cfg.archive_days = float(os.environ["FAH_ARCHIVE_DAYS"])
     if os.environ.get("FAH_COLLECT_MINUTES"):
         cfg.collect_minutes = int(os.environ["FAH_COLLECT_MINUTES"])
     return cfg

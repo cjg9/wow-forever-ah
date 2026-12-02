@@ -26,6 +26,7 @@ TABLES = {
     "recipes": (("recipe_id",), ("recipe_id", "name", "profession", "category", "product", "yield",
                                  "reagents", "fetched")),
     "meta": (("key",), ("key", "value")),
+    "archive": (("house_id", "ts"), ("house_id", "ts", "base_ts", "kind", "auctions", "data")),
 }
 
 _INSERT = re.compile(r"^\s*INSERT\s+OR\s+(REPLACE|IGNORE)\s+INTO\s+(\w+)\s*(\(([^)]*)\))?\s*VALUES\s*(\(.*\))\s*$",
