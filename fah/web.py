@@ -9,6 +9,7 @@ and the JSON endpoints behind them:
     /api/heatmap?hours=2                crafted items sold, with profit per item
     /api/item?item=249409&hours=2       one item: sales, listings, recipes that make it
     /api/plan?item=249409&gold=100      shopping list for crafting it with a budget
+    /api/history?item=249409&hours=24   one item's hourly sale price and listing q25 (panel chart)
     /api/status                         latest snapshot, snapshot count, collector state
     /healthz                            "ok" (for a host's health check)
     /api/search?q=dye                   items by name, most listed first
@@ -245,6 +246,11 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
                         return self._json({"error": "item must be a numeric item id"}, 400)
                     self._json(item_detail(db(), h, int(q["item"]), _hours(q),
                                            load_vendor_overrides(db_path), _at(q)))
+                elif url.path == "/api/history":
+                    from .craft import item_history
+                    if not q.get("item", "").isdigit():
+                        return self._json({"error": "item must be a numeric item id"}, 400)
+                    self._json(item_history(db(), h, int(q["item"]), float(q.get("hours") or 24)))
                 elif url.path == "/healthz":
                     self._send(200, b"ok", "text/plain")
                 elif url.path == "/api/collect" and collect_endpoint:

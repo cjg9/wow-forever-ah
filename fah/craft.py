@@ -15,7 +15,7 @@ import math
 import sqlite3
 import threading
 
-from .store import item_listings, load_recipes, snapshot_listings, snapshot_times
+from .store import item_auctions, item_listings, load_recipes, snapshot_listings, snapshot_times
 
 MIN_HOURS_LEFT = {"SHORT": 0.0, "MEDIUM": 0.5, "LONG": 2.0, "VERY_LONG": 12.0}
 
@@ -410,6 +410,52 @@ def item_detail(db: sqlite3.Connection, house: int, item_id: int, hours: float |
                                    "profession": r["profession"], "qty": r["reagents"][item_id]})
     out["crafts"].sort(key=lambda c: (c["unit_cost"] is None, c["unit_cost"] or 0))
     out["used_in"].sort(key=lambda u: u["name"])
+    return out
+
+
+def item_history(db: sqlite3.Connection, house: int, item_id: int, hours: float = 24) -> dict:
+    """One item's prices over the last `hours` (the item panel's chart).
+
+    hours: one entry per hourly bucket (craft.hour_buckets) starting in the window, with
+        the units sold in it and their unit-weighted median price, low and high.
+    snapshots: one entry per snapshot in the window, with the q25 and lowest buyout of
+        the listings on sale and the units listed (q25/min None when nothing was listed).
+    Reads only this item's listings, so it stays cheap for any item."""
+    hours = min(max(float(hours or 24), 1), 24 * 14)
+    times = snapshot_times(db, house)
+    out = {"item": item_id, "house": house, "hours_window": hours, "ah_cut": AH_CUT,
+           "start": None, "end": times[-1] if times else None, "hours": [], "snapshots": []}
+    if not times:
+        return out
+    spans = [bk for bk in hour_buckets(times) if bk[0][0] >= times[-1] - hours * 3600]
+    if not spans and len(times) > 1:
+        spans = hour_buckets(times)[-1:]
+    start = spans[0][0][0] if spans else times[-1]
+    out["start"] = start
+    by_ts: dict[int, dict[int, tuple]] = {t: {} for t in times if t >= start}
+    for ts, aid, qty, unit, tl in item_auctions(db, house, item_id, start, times[-1]):
+        if ts in by_ts:
+            by_ts[ts][aid] = (item_id, qty, unit, tl)
+    for ts, lots in sorted(by_ts.items()):
+        prices: dict[int, int] = {}
+        priced = 0
+        for _iid, qty, unit, _tl in lots.values():
+            if unit and unit > 0:
+                prices[unit] = prices.get(unit, 0) + (qty or 1)
+                priced += 1
+        out["snapshots"].append({"ts": ts, "q25": lower_half_median(prices),
+                                 "min": min(prices) if prices else None,
+                                 "units": sum(prices.values()), "listings": priced})
+    for bk in spans:
+        sold: dict[int, int] = {}
+        for a, b in bk:
+            cur = {aid: v[1] for aid, v in by_ts.get(b, {}).items()}
+            for p, n in sales_between(by_ts.get(a, {}), cur, (b - a) / 3600).get(item_id, {}).items():
+                sold[p] = sold.get(p, 0) + n
+        out["hours"].append({"start": bk[0][0], "end": bk[-1][1], "units_sold": sum(sold.values()),
+                             "sale_median": weighted_median(sold),
+                             "sale_low": min(sold) if sold else None,
+                             "sale_high": max(sold) if sold else None})
     return out
 
 
