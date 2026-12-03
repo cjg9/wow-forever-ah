@@ -91,9 +91,13 @@ A treemap of crafted items grouped by profession ("sector"). Run
   look the same, so counts are an upper bound.
 - **Window.** Sales from snapshot gaps inside the last 2 hours by default (6h, 24h,
   All buttons). If the last gap alone is longer, that gap is used. **Hourly** shows a
-  slider with one position per snapshot gap in the last 24 hours (hour 1 is the
-  oldest); the map, the item panel and the planner then use that one gap's sales,
-  and the slider shows its start and end times.
+  timeline of the last 24 hours on a real time axis, in your local time zone, with
+  day and hour labels. Each segment is one hour of snapshots: a gap of 45 min or more
+  is its own hour, and runs of shorter gaps (Blizzard sometimes updates every 10
+  minutes) are merged until they add up to about an hour. Click or drag on the
+  timeline, use the arrow keys (Home/End, Page Up/Down for 6 hours), the ‹ › buttons,
+  Latest, or ▶ to play through the day. The map, the item panel and the planner then
+  use that hour's sales.
 - **Tile size** = units of the product sold. Recipes whose product had no sales are hidden.
 - **Color** = profit per item made: median sale price minus reagent cost divided by
   the recipe's yield, as a margin of the cost (or in gold). The sale price is taken

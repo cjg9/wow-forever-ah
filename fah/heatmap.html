@@ -8,11 +8,11 @@
 :root {
   --bg: #f6f6f4; --surface: #ffffff; --border: #e2e2de; --text: #191919; --muted: #666666;
   --gap: #f6f6f4; --accent: #257de0;
-  --gold: #9a6b00; --silver: #6b6b6b; --copper: #a0522d;
+  --gold: #9a6b00; --silver: #6b6b6b; --copper: #a0522d; --seg: rgba(37,125,224,.18); --seg-hover: rgba(37,125,224,.38);
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #111111; --surface: #191919; --border: #2e2e2e; --text: #efefef; --muted: #9c9c9c;
-    --gap: #111111; --accent: #338ced; --gold: #e0b341; --silver: #b8b8b8; --copper: #d98a5f; }
+    --gap: #111111; --accent: #338ced; --gold: #e0b341; --silver: #b8b8b8; --copper: #d98a5f; --seg: rgba(51,140,237,.26); --seg-hover: rgba(51,140,237,.5); }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -96,12 +96,39 @@ a.link { color: var(--accent); font-size: 13px; text-decoration: none; }
 .path.none { color: #d9474b; border-color: #d9474b; }
 .panel details.sub { margin: 2px 0 6px 10px; padding-left: 8px; border-left: 2px solid var(--border); }
 .panel details.sub summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
-.hourly { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 16px 8px; font-size: 13px; }
-.hourly input[type=range] { flex: 1; min-width: 180px; accent-color: var(--accent); }
-.hourly .step { font: inherit; font-size: 13px; width: 30px; padding: 4px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
-.hourly .step:disabled { opacity: .4; cursor: default; }
-.hourly .which { font-weight: 600; min-width: 92px; }
-.hourly .when { color: var(--muted); min-width: 220px; }
+.hourly { margin: 0 16px 10px; padding: 10px 14px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; font-size: 13px; user-select: none; }
+.hr-top { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+.hr-read { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; min-width: 0; }
+.hr-day { font-weight: 600; font-size: 15px; }
+.hr-time { font-size: 15px; font-variant-numeric: tabular-nums; }
+.hr-time .tz { color: var(--muted); font-size: 12px; margin-left: 5px; }
+.hr-ago { color: var(--muted); font-size: 12px; }
+.hr-ago .badge { display: inline-block; padding: 1px 7px; border-radius: 9px; background: rgba(37,125,224,.14); color: var(--accent); font-weight: 600; margin-right: 4px; }
+.hr-ctl { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.hr-ctl button { font: inherit; font-size: 13px; min-width: 32px; height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface); color: var(--text); cursor: pointer; }
+.hr-ctl button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.hr-ctl button:disabled { opacity: .4; cursor: default; }
+.hr-ctl button[aria-pressed="true"] { background: rgba(37,125,224,.12); border-color: var(--accent); color: var(--accent); }
+.tl { position: relative; margin-top: 10px; outline: none; touch-action: none; cursor: pointer; }
+.tl:focus-visible .tl-track { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.tl-days { position: relative; height: 18px; }
+.tl-day { position: absolute; top: 0; bottom: 0; padding-left: 5px; border-left: 1px solid var(--border); font-size: 11px; font-weight: 600;
+  color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; letter-spacing: .04em; }
+.tl-day.first { border-left: 0; padding-left: 0; }
+.tl-track { position: relative; height: 30px; background: var(--bg); border-radius: 6px; }
+.tl-seg { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; background: var(--seg); transition: background .12s; }
+.tl-seg.filling { background: repeating-linear-gradient(135deg, var(--seg) 0 4px, transparent 4px 8px); }
+.tl-seg.hover { background: var(--seg-hover); }
+.tl-seg.on { top: 0; bottom: 0; background: var(--accent); box-shadow: 0 2px 6px rgba(37,125,224,.45); }
+.tl-mid { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 1px dashed var(--muted); opacity: .6; pointer-events: none; }
+.tl-ticks { position: relative; height: 22px; }
+.tl-tick { position: absolute; top: 0; width: 1px; height: 4px; background: var(--border); }
+.tl-tick.major { height: 7px; background: var(--muted); }
+.tl-lab { position: absolute; top: 8px; transform: translateX(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tl-lab.mid { color: var(--text); font-weight: 600; }
+.tl-tip { position: absolute; bottom: calc(100% - 14px); transform: translateX(-50%); padding: 3px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap;
+  background: var(--text); color: var(--bg); pointer-events: none; display: none; z-index: 5; }
 .budget .seg { margin-right: 4px; }
 .budget .seg button { background: none; color: var(--muted); border: 0; border-radius: 0; padding: 6px 10px; }
 .budget .seg button + button { border-left: 1px solid var(--border); }
@@ -120,18 +147,28 @@ a.link { color: var(--accent); font-size: 13px; text-decoration: none; }
     <ul class="results" id="results" role="listbox" hidden></ul>
   </div>
   <span><span class="lbl">Sales from the last</span><span class="seg" id="hours">
-    <button data-v="2" aria-pressed="true">2h</button><button data-v="6">6h</button><button data-v="24">24h</button><button data-v="all">All</button><button data-v="hourly" title="Step through the last 24 hours one snapshot gap at a time">Hourly</button></span></span>
+    <button data-v="2" aria-pressed="true">2h</button><button data-v="6">6h</button><button data-v="24">24h</button><button data-v="all">All</button><button data-v="hourly" title="Step through the last 24 hours one hour at a time">Hourly</button></span></span>
   <span><span class="lbl">Color</span><span class="seg" id="color">
     <button data-v="margin" aria-pressed="true">Margin %</button><button data-v="profit">Profit each</button></span></span>
   <a class="link" href="/chart">Price chart →</a>
 </header>
-<div class="hourly" id="hourly" hidden>
-  <span class="which" id="hrWhich"></span>
-  <button class="step" id="hrPrev" aria-label="Previous hour">‹</button>
-  <input type="range" id="hrSlider" min="1" max="1" step="1" value="1" aria-label="Hour in the last 24 hours">
-  <button class="step" id="hrNext" aria-label="Next hour">›</button>
-  <span class="when" id="hrWhen"></span>
-</div>
+<section class="hourly" id="hourly" hidden aria-label="Pick an hour">
+  <div class="hr-top">
+    <div class="hr-read"><span class="hr-day" id="hrDay"></span><span class="hr-time" id="hrTime"></span><span class="hr-ago" id="hrAgo"></span></div>
+    <div class="hr-ctl">
+      <button id="hrPrev" title="Previous hour (←)" aria-label="Previous hour">‹</button>
+      <button id="hrPlay" title="Play through the hours" aria-label="Play through the hours" aria-pressed="false">▶</button>
+      <button id="hrNext" title="Next hour (→)" aria-label="Next hour">›</button>
+      <button id="hrLatest" title="Jump to the latest hour (End)">Latest</button>
+    </div>
+  </div>
+  <div class="tl" id="tl" role="slider" tabindex="0" aria-label="Hour in the last 24 hours" aria-valuemin="1">
+    <div class="tl-tip" id="tlTip"></div>
+    <div class="tl-days" id="tlDays"></div>
+    <div class="tl-track" id="tlTrack"></div>
+    <div class="tl-ticks" id="tlTicks"></div>
+  </div>
+</section>
 <div class="status" id="status">Loading…</div>
 <div id="map"></div>
 <div class="legend" id="legend"></div>
@@ -237,7 +274,7 @@ function render() {
     $("#legend").innerHTML = ""; return;
   }
   const span = d.end - d.start, hrs = span / 3600;
-  $("#status").innerHTML = `House ${d.house} · ${d.at ? "hourly view, sales inferred from one snapshot gap" : `sales inferred from ${d.pairs} snapshot gap${d.pairs === 1 ? "" : "s"}`}, ${fmtTime(d.start)} to ${fmtTime(d.end)} (${hrs < 1 ? Math.round(hrs * 60) + " min" : hrs.toFixed(1) + " h"})`
+  $("#status").innerHTML = `House ${d.house} · ${d.at ? `hourly view, sales inferred from ${d.pairs} snapshot gap${d.pairs === 1 ? "" : "s"}` : `sales inferred from ${d.pairs} snapshot gap${d.pairs === 1 ? "" : "s"}`}, ${fmtTime(d.start)} to ${fmtTime(d.end)} (${hrs < 1 ? Math.round(hrs * 60) + " min" : hrs.toFixed(1) + " h"})`
     + ` · ${d.tiles.length.toLocaleString()} crafted items sold` + (d.no_sales ? ` · ${d.no_sales.toLocaleString()} recipes with no sales hidden` : "")
     + (d.unpriced ? ` · ${d.unpriced} hidden because a reagent has no price` : "") + ` · tile size = units sold`;
 
@@ -316,42 +353,152 @@ function segment(id, key, reload) {
     const b = e.target.closest("button"); if (!b) return;
     $(id).querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
     state[key] = b.dataset.v;
-    if (key === "hours") { $("#hourly").hidden = state.hours !== "hourly"; if (state.hours !== "hourly") state.at = null; }
+    if (key === "hours") { $("#hourly").hidden = state.hours !== "hourly"; if (state.hours !== "hourly") { state.at = null; stopPlay(); } }
     reload ? load() : render();
     if (reload && state.sel != null) openItem(state.sel, false);
   });
 }
 segment("#hours", "hours", true); segment("#color", "color", false);
 
-// --- hourly slider: one position per snapshot gap in the last 24 hours ---
-const slider = $("#hrSlider");
+// --- hourly timeline: one segment per hour of snapshots in the last 24 hours, on a real time axis ---
+const HOUR = 3600;
+const fmtClock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const fmtHour = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric" });
+const fmtDay = (ts, long) => new Date(ts * 1000).toLocaleDateString([], long ? { weekday: "long", month: "short", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
+const tzName = ts => (new Date(ts * 1000).toLocaleTimeString([], { timeZoneName: "short" }).split(" ").pop());
+const sameDay = (a, b) => new Date(a * 1000).toDateString() === new Date(b * 1000).toDateString();
+const rtf = new Intl.RelativeTimeFormat([], { numeric: "auto" });
+function ago(ts) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 90) return "just now";
+  if (s < 90 * 60) return rtf.format(-Math.round(s / 60), "minute");
+  if (s < 36 * HOUR) return rtf.format(-Math.round(s / HOUR), "hour");
+  return rtf.format(-Math.round(s / 86400), "day");
+}
+const tl = $("#tl"), track = $("#tlTrack");
+let hrIdx = 0, hrHover = -1;
+const deltasNow = () => (state.data && state.data.deltas) || [];
+function axis() {
+  const ds = deltasNow(), t0 = ds[0][0], t1 = ds[ds.length - 1][1];
+  return { t0, t1, x: t => (t - t0) / (t1 - t0) * 100 };
+}
 function syncSlider() {
-  const ds = (state.data && state.data.deltas) || [];
+  const ds = deltasNow();
   if (state.hours !== "hourly" || !ds.length) return;
   let i = ds.findIndex(x => x[1] === state.at);
-  if (i < 0) { i = ds.length - 1; state.at = ds[i][1]; }
-  slider.max = ds.length; slider.value = i + 1;
-  showSlider(i);
+  if (i < 0) {  // that hour was merged or aged out: take the one covering it, else the latest
+    i = ds.findIndex(x => x[0] < state.at && state.at <= x[1]);
+    if (i < 0) i = ds.length - 1;
+    state.at = ds[i][1];
+  }
+  hrIdx = i; drawTimeline();
 }
-function showSlider(i) {
-  const ds = state.data.deltas, [a, b] = ds[i];
-  $("#hrWhich").textContent = `Hour ${i + 1} of ${ds.length}`;
-  $("#hrWhen").textContent = `${fmtTime(a)} to ${fmtTime(b)}` + (i === ds.length - 1 ? " (latest)" : "");
-  $("#hrPrev").disabled = i === 0; $("#hrNext").disabled = i === ds.length - 1;
+function drawTimeline() {
+  const ds = deltasNow();
+  if (state.hours !== "hourly" || !ds.length) return;
+  const { t0, t1, x } = axis(), W = track.clientWidth || 600;
+  // segments
+  track.innerHTML = ds.map(([a, b], i) => {
+    const filling = i === ds.length - 1 && b - a < 55 * 60;
+    return `<div class="tl-seg${filling ? " filling" : ""}" data-i="${i}" style="left:calc(${x(a)}% + 1px);width:calc(${x(b) - x(a)}% - 2px)"></div>`;
+  }).join("");
+  // days: one band per calendar day, labelled at its start
+  const days = [], d0 = new Date(t0 * 1000); d0.setHours(0, 0, 0, 0);
+  for (let d = new Date(d0); d.getTime() / 1000 < t1; d.setDate(d.getDate() + 1)) {
+    const s = Math.max(t0, d.getTime() / 1000), n = new Date(d); n.setDate(n.getDate() + 1);
+    const e = Math.min(t1, n.getTime() / 1000);
+    if (e > s) days.push([s, e]);
+  }
+  let mids = "";
+  $("#tlDays").innerHTML = days.map(([s, e], i) => {
+    const px = (e - s) / (t1 - t0) * W;
+    const label = px > 150 ? fmtDay(s, true) : px > 70 ? fmtDay(s) : px > 34 ? new Date(s * 1000).toLocaleDateString([], { weekday: "short" }) : "";
+    if (i) mids += `<div class="tl-mid" style="left:${x(s)}%"></div>`;
+    return `<div class="tl-day${i ? "" : " first"}" style="left:${x(s)}%;width:${x(e) - x(s)}%" title="${esc(fmtDay(s, true))}">${esc(label)}</div>`;
+  }).join("");
+  track.insertAdjacentHTML("beforeend", mids);
+  // hour ticks: every clock hour, labels spaced at least ~58 px apart
+  const pxPerHour = W / ((t1 - t0) / HOUR), step = [1, 2, 3, 4, 6, 12].find(k => k * pxPerHour >= 58) || 24;
+  const h0 = new Date(t0 * 1000); h0.setMinutes(0, 0, 0);
+  let ticks = "";
+  for (let h = new Date(h0); h.getTime() / 1000 <= t1; h.setHours(h.getHours() + 1)) {
+    const t = h.getTime() / 1000; if (t < t0) continue;
+    const hr = h.getHours(), major = hr % step === 0, mid = hr === 0;
+    ticks += `<div class="tl-tick${major ? " major" : ""}" style="left:${x(t)}%"></div>`;
+    const xp = (t - t0) / (t1 - t0) * W;
+    if (major && xp > 14 && W - xp > 14) ticks += `<div class="tl-lab${mid ? " mid" : ""}" style="left:${x(t)}%">${mid ? esc(new Date(t * 1000).toLocaleDateString([], { month: "short", day: "numeric" })) : esc(fmtHour(t))}</div>`;
+  }
+  $("#tlTicks").innerHTML = ticks;
+  showHour();
+}
+function showHour() {
+  const ds = deltasNow(), [a, b] = ds[hrIdx], last = hrIdx === ds.length - 1;
+  track.querySelectorAll(".tl-seg").forEach(el => { el.classList.toggle("on", +el.dataset.i === hrIdx); el.classList.toggle("hover", +el.dataset.i === hrHover && +el.dataset.i !== hrIdx); });
+  $("#hrDay").textContent = fmtDay(a, true) + (sameDay(a, b) ? "" : " →");
+  $("#hrTime").innerHTML = `${esc(fmtClock(a))} – ${esc(sameDay(a, b) ? fmtClock(b) : fmtDay(b) + ", " + fmtClock(b))}<span class="tz">${esc(tzName(b))}</span>`;
+  const mins = Math.round((b - a) / 60);
+  $("#hrAgo").innerHTML = (last ? `<span class="badge">Latest</span>` : "")
+    + `ended ${esc(ago(b))}` + (mins < 50 || mins > 70 ? ` · ${mins < 120 ? mins + " min" : (mins / 60).toFixed(1) + " h"} of data` : "")
+    + (last && mins < 55 ? " so far" : "") + ` · hour ${hrIdx + 1} of ${ds.length}`;
+  $("#hrPrev").disabled = hrIdx === 0; $("#hrNext").disabled = last; $("#hrLatest").disabled = last;
+  tl.setAttribute("aria-valuemax", ds.length); tl.setAttribute("aria-valuenow", hrIdx + 1);
+  tl.setAttribute("aria-valuetext", `${fmtDay(a, true)}, ${fmtClock(a)} to ${fmtClock(b)}`);
 }
 let st;
 function pickHour(i) {
-  const ds = state.data.deltas; i = Math.max(0, Math.min(ds.length - 1, i));
-  slider.value = i + 1; showSlider(i);
+  const ds = deltasNow(); if (!ds.length) return;
+  i = Math.max(0, Math.min(ds.length - 1, i));
+  hrIdx = i; showHour();
   if (ds[i][1] === state.at) return;
   state.at = ds[i][1];
   clearTimeout(st);
   st = setTimeout(() => { load(); if (state.sel != null) openItem(state.sel, false); }, 150);
 }
-slider.addEventListener("input", () => pickHour(+slider.value - 1));
-$("#hrPrev").onclick = () => pickHour(+slider.value - 2);
-$("#hrNext").onclick = () => pickHour(+slider.value);
-let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => state.data && render(), 100); });
+// pointer: click or drag anywhere on the timeline picks the hour under the pointer
+function idxAt(clientX) {
+  const ds = deltasNow(), r = track.getBoundingClientRect(), { t0, t1 } = axis();
+  const t = t0 + Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * (t1 - t0);
+  const i = ds.findIndex(([a, b]) => t >= a && t <= b);
+  return i < 0 ? ds.length - 1 : i;
+}
+function hoverTip(i, clientX) {
+  const tip = $("#tlTip");
+  if (i < 0) { tip.style.display = "none"; return; }
+  const [a, b] = deltasNow()[i], r = tl.getBoundingClientRect();
+  tip.textContent = `${fmtDay(a)} · ${fmtClock(a)} – ${fmtClock(b)}`;
+  tip.style.display = "block";
+  const half = tip.offsetWidth / 2, px = Math.max(half, Math.min(r.width - half, clientX - r.left));
+  tip.style.left = px + "px";
+}
+let dragging = false;
+tl.addEventListener("pointerdown", e => { if (!deltasNow().length) return; dragging = true; stopPlay(); tl.setPointerCapture(e.pointerId); pickHour(idxAt(e.clientX)); tl.focus(); });
+tl.addEventListener("pointermove", e => {
+  if (!deltasNow().length) return;
+  const i = idxAt(e.clientX);
+  if (dragging) pickHour(i);
+  if (e.pointerType === "mouse" || dragging) { hrHover = i; hoverTip(i, e.clientX); showHour(); }
+});
+tl.addEventListener("pointerup", () => { dragging = false; });
+tl.addEventListener("pointercancel", () => { dragging = false; });
+tl.addEventListener("pointerleave", () => { if (!dragging) { hrHover = -1; hoverTip(-1); if (deltasNow().length) showHour(); } });
+tl.addEventListener("keydown", e => {
+  const n = deltasNow().length, k = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -6, PageUp: 6 }[e.key];
+  if (k) pickHour(hrIdx + k); else if (e.key === "Home") pickHour(0); else if (e.key === "End") pickHour(n - 1); else return;
+  stopPlay(); e.preventDefault();
+});
+$("#hrPrev").onclick = () => { stopPlay(); pickHour(hrIdx - 1); };
+$("#hrNext").onclick = () => { stopPlay(); pickHour(hrIdx + 1); };
+$("#hrLatest").onclick = () => { stopPlay(); pickHour(deltasNow().length - 1); };
+let playT = null;
+function stopPlay() { clearInterval(playT); playT = null; $("#hrPlay").textContent = "▶"; $("#hrPlay").setAttribute("aria-pressed", "false"); }
+$("#hrPlay").onclick = () => {
+  if (playT) return stopPlay();
+  const n = deltasNow().length; if (!n) return;
+  if (hrIdx >= n - 1) pickHour(0);
+  $("#hrPlay").textContent = "❚❚"; $("#hrPlay").setAttribute("aria-pressed", "true");
+  playT = setInterval(() => { if (hrIdx >= deltasNow().length - 1) return stopPlay(); pickHour(hrIdx + 1); }, 1800);
+};
+let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (state.data) { render(); drawTimeline(); } }, 100); });
 // --- search + item panel ---
 let results = [], active = -1, searchTimer;
 const input = $("#q"), list = $("#results");

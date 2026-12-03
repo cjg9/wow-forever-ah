@@ -152,27 +152,59 @@ def net(sale: float | None) -> float | None:
     return sale * (1 - AH_CUT) if sale is not None else None
 
 
+HOUR_MIN = 55 * 60   # an hourly bucket closes once its snapshot gaps add up to this much
+LONG_GAP = 45 * 60   # a gap at least this long is a bucket of its own
+
+
+def hour_buckets(times: list[int]) -> list[list[tuple[int, int]]]:
+    """Snapshot pairs grouped into roughly one-hour buckets, oldest first.
+
+    Blizzard's data usually changes once an hour, but sometimes every 10 minutes for a
+    while. A gap of LONG_GAP or more is a bucket of its own; runs of shorter gaps are
+    merged until they add up to HOUR_MIN. The last bucket can be shorter (still filling).
+    Buckets restart after every long gap, so they don't shift as old snapshots age out."""
+    out: list[list[tuple[int, int]]] = []
+    cur: list[tuple[int, int]] = []
+    for a, b in zip(times, times[1:]):
+        if b - a >= LONG_GAP:
+            if cur:   # a long gap closes a short run early
+                out.append(cur)
+                cur = []
+            out.append([(a, b)])
+            continue
+        cur.append((a, b))
+        if b - cur[0][0] >= HOUR_MIN:
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
 def window(times: list[int], hours: float | None, at: int | None = None) -> list[tuple[int, int]]:
     """Pairs of consecutive snapshots that both fall in the window ending at the latest
     snapshot; if the last gap alone is longer than the window, that last pair.
 
-    With `at`, only the one pair that ends at that snapshot (or the last one before it)."""
+    With `at`, the hourly bucket that ends at that snapshot (or the last one ending
+    before it; the first bucket if none does)."""
     if len(times) < 2:
         return []
     if at is not None:
-        i = max([k for k, t in enumerate(times) if t <= at] or [1])
-        i = max(i, 1)
-        return [(times[i - 1], times[i])]
+        buckets = hour_buckets(times)
+        done = [bk for bk in buckets if bk[-1][1] <= at]
+        return done[-1] if done else buckets[0]
     cutoff = times[-1] - hours * 3600 if hours else 0
     return [(a, b) for a, b in zip(times, times[1:]) if a >= cutoff] or [(times[-2], times[-1])]
 
 
 def deltas(times: list[int], hours: float = 24) -> list[list[int]]:
-    """Every snapshot-to-snapshot pair in the last `hours`, oldest first (the hourly slider)."""
+    """[start, end] of every hourly bucket starting in the last `hours`, oldest first
+    (the hourly slider). Pass `end` back as `at` to get that bucket."""
     if len(times) < 2:
         return []
     cutoff = times[-1] - hours * 3600
-    return [[a, b] for a, b in zip(times, times[1:]) if a >= cutoff] or [[times[-2], times[-1]]]
+    spans = [[bk[0][0], bk[-1][1]] for bk in hour_buckets(times)]
+    return [s for s in spans if s[0] >= cutoff] or spans[-1:]
 
 
 def window_sales(db, house: int, pairs: list[tuple[int, int]]) -> dict[int, dict[int, int]]:
