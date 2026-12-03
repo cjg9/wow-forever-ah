@@ -17,3 +17,6 @@ charts/
 __pycache__/
 *.egg-info/
 .venv/
+
+# Logs
+*.log
