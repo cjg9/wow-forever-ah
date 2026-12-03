@@ -641,6 +641,18 @@ class CraftTests(unittest.TestCase):
         self.assertEqual(window(times, None, at=0), [(0, 3600)])
         self.assertEqual(deltas(times, 2), [[3600, 7200], [7200, 10800]])
 
+    def test_hour_buckets_merge_short_gaps(self):
+        from fah.craft import deltas, hour_buckets, window
+        H, M = 3600, 600
+        # Live pattern: hourly snapshots, then a run of 10-minute changes, then hourly again.
+        times = [0, H, H + M, H + 2 * M, H + 3 * M, H + 4 * M, H + 5 * M, 2 * H, 3 * H, 3 * H + M]
+        spans = [[bk[0][0], bk[-1][1]] for bk in hour_buckets(times)]
+        self.assertEqual(spans, [[0, H], [H, 2 * H], [2 * H, 3 * H], [3 * H, 3 * H + M]])  # last still filling
+        self.assertEqual(deltas(times), spans)
+        self.assertEqual(len(window(times, None, at=2 * H)), 6)        # the six 10-minute gaps together
+        # A long gap after a short run closes the run early.
+        self.assertEqual([[b[0][0], b[-1][1]] for b in hour_buckets([0, M, 2 * H])], [[0, M], [M, 2 * H]])
+
     def test_ladder_and_plan(self):
         from fah.craft import _cache, ladder_cost, plan
         self.assertEqual(ladder_cost([(10, 5), (12, 5), (50, 10)], 8), (110, 20))   # whole stacks
