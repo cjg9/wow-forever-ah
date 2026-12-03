@@ -438,6 +438,23 @@ class WebTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in search(db, 110, "")], [5])  # unnamed item 7 left out
         db.close()
 
+    def test_item_history(self):
+        from fah.craft import item_history
+        from fah.web import connect
+        db = connect(self._store())
+        h = item_history(db, 110, 5)
+        self.assertEqual([s["q25"] for s in h["snapshots"]], [100, 101, 102])
+        self.assertEqual([s["listings"] for s in h["snapshots"]], [2, 2, 2])   # bid-only left out
+        # Both LONG listings vanished within an hour each time: 4 @ low + 4 @ 300 sold.
+        self.assertEqual([(x["start"], x["end"]) for x in h["hours"]], [(1000, 4600), (4600, 8200)])
+        self.assertEqual([x["units_sold"] for x in h["hours"]], [8, 8])
+        self.assertEqual([x["sale_median"] for x in h["hours"]], [200, 200.5])
+        self.assertEqual(item_history(db, 110, 5, hours=1)["start"], 4600)
+        none = item_history(db, 110, 12345)
+        self.assertEqual([s["q25"] for s in none["snapshots"]], [None, None, None])
+        self.assertEqual([x["units_sold"] for x in none["hours"]], [0, 0])
+        db.close()
+
     def test_http_endpoints(self):
         import threading, urllib.error, urllib.request
         from http.server import ThreadingHTTPServer
@@ -453,6 +470,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(hm["recipes"], 0)
         item = json.loads(urllib.request.urlopen(base + "/api/item?item=5").read())
         self.assertEqual((item["name"], item["crafts"]), ("Cerulean Dye", []))
+        hist = json.loads(urllib.request.urlopen(base + "/api/history?item=5").read())
+        self.assertEqual(len(hist["snapshots"]), 3)
         data = json.loads(urllib.request.urlopen(base + "/api/series?item=5&weight=listing").read())
         self.assertEqual(data["points"][0]["q25"], 100)
         data = json.loads(urllib.request.urlopen(base + "/api/series?item=5&hours=1").read())

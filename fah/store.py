@@ -490,6 +490,16 @@ def item_listings(db: sqlite3.Connection, house_id: int, item_id: int, start: in
             yield ts, unit, qty
 
 
+def item_auctions(db: sqlite3.Connection, house_id: int, item_id: int, start: int, end: int):
+    """Yield (ts, auction_id, quantity, unit_price, time_left) for one item's listings
+    between two times (what sale inference needs, without unpacking whole snapshots)."""
+    for ts, blob in db.execute(
+            "SELECT ts, data FROM auction_items WHERE item_id=? AND house_id=? AND ts BETWEEN ? AND ?",
+            (item_id, house_id, start, end)):
+        for aid, _key, qty, unit, tl in _unpack(blob):
+            yield ts, aid, qty, unit, tl
+
+
 def add_listing_rows(db: sqlite3.Connection, rows) -> int:
     """Store (house_id, ts, auction_id, item_id, item_key, quantity, unit_price, time_left)
     rows in compressed form, merged into any listings already saved for that item and time."""

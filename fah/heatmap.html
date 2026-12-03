@@ -8,11 +8,11 @@
 :root {
   --bg: #f6f6f4; --surface: #ffffff; --border: #e2e2de; --text: #191919; --muted: #666666;
   --gap: #f6f6f4; --accent: #257de0;
-  --gold: #9a6b00; --silver: #6b6b6b; --copper: #a0522d; --seg: rgba(37,125,224,.18); --seg-hover: rgba(37,125,224,.38);
+  --gold: #9a6b00; --silver: #6b6b6b; --copper: #a0522d; --s1: #257de0; --s2: #f47230; --vol: #c9c9c4; --seg: rgba(37,125,224,.18); --seg-hover: rgba(37,125,224,.38);
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #111111; --surface: #191919; --border: #2e2e2e; --text: #efefef; --muted: #9c9c9c;
-    --gap: #111111; --accent: #338ced; --gold: #e0b341; --silver: #b8b8b8; --copper: #d98a5f; --seg: rgba(51,140,237,.26); --seg-hover: rgba(51,140,237,.5); }
+    --gap: #111111; --accent: #338ced; --gold: #e0b341; --silver: #b8b8b8; --copper: #d98a5f; --s1: #338ced; --s2: #e76624; --vol: #4a4a4a; --seg: rgba(51,140,237,.26); --seg-hover: rgba(51,140,237,.5); }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -133,6 +133,33 @@ a.link { color: var(--accent); font-size: 13px; text-decoration: none; }
 .budget .seg button { background: none; color: var(--muted); border: 0; border-radius: 0; padding: 6px 10px; }
 .budget .seg button + button { border-left: 1px solid var(--border); }
 .budget .seg button[aria-pressed="true"] { background: rgba(37,125,224,.12); color: var(--text); font-weight: 600; }
+.pc { position: relative; margin: 4px 0 2px; }
+.pc-legend { display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.pc-legend i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; vertical-align: 3px; margin-right: 5px; }
+.pc-legend i.bar { width: 8px; height: 8px; border-radius: 2px; vertical-align: 0; }
+.pc svg { display: block; width: 100%; overflow: visible; outline: none; touch-action: pan-y; }
+.pc svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.pc .grid { stroke: var(--border); stroke-width: 1; }
+.pc .axl { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.pc .s1 { stroke: var(--s1); } .pc .s2 { stroke: var(--s2); }
+.pc .dot { fill: var(--s1); stroke: var(--surface); stroke-width: 2; }
+.pc .vol { fill: var(--vol); }
+.pc .vol.on { fill: var(--muted); }
+.pc .band { fill: var(--seg); }
+.pc .xh { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 2; }
+.pc-read { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-height: 36px; margin: 4px 0 2px; font-size: 12px; }
+.pc-read .t { width: 100%; color: var(--muted); }
+.pc-read .r { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.pc-read .r b { font-weight: 600; }
+.pc-read .r i { display: inline-block; width: 10px; height: 2px; border-radius: 1px; }
+.pc-read .r span { color: var(--muted); }
+.pc .dot.hot { stroke-width: 2.5; }
+.pc details { margin-top: 4px; }
+.pc details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.pc table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+.pc th { text-align: right; color: var(--muted); font-weight: 500; padding: 2px 4px; }
+.pc td { text-align: right; padding: 2px 4px; border-top: 1px solid var(--border); }
+.pc th:first-child, .pc td:first-child { text-align: left; }
 .empty { max-width: 640px; margin: 60px auto; color: var(--muted); text-align: center; }
 .empty code { background: var(--surface); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; color: var(--text); }
 </style>
@@ -547,7 +574,8 @@ async function openItem(id, rerender = true) {
   const win = d.start ? `${fmtTime(d.start)} to ${fmtTime(d.end)}` : "";
   const onMap = state.data && state.data.tiles.some(t => t.product === id);
   let h = `<button class="x" id="px" aria-label="Close">×</button><h2>${esc(d.name || "Item " + d.item)}</h2>
-    <a href="/chart?item=${d.item}" target="_blank">Price chart →</a>
+    <h4>Last 24 hours</h4><div class="pc" id="pc"><div class="note">Loading the chart…</div></div>
+    <a href="/chart?item=${d.item}" target="_blank">Every listing, all snapshots →</a>
     <h4>${d.at ? "Sales in this hour" : "Sales in the window"}</h4>
     <div class="row"><span>Units sold</span><span>${d.units_sold.toLocaleString()}</span></div>
     <div class="row"><span>Median sale price</span><span>${money(d.sale_median)}</span></div>
@@ -598,7 +626,115 @@ async function openItem(id, rerender = true) {
     if (state.planMode === "count" ? state.count : state.gold) runPlan(id);
   }
   panel.querySelectorAll("[data-item]").forEach(b => b.onclick = () => openItem(+b.dataset.item));
+  loadHistory(id);
 }
+
+// --- 24-hour price chart in the item panel ---
+const histCache = new Map();  // item id -> {at, data}; the chart doesn't depend on the window, so scrubbing reuses it
+async function loadHistory(id) {
+  const box = $("#pc"); if (!box) return;
+  let c = histCache.get(id);
+  if (!c || Date.now() - c.at > 60000) {
+    try { const r = await fetch(`/api/history?item=${id}&hours=24`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
+          c = { at: Date.now(), data: j }; histCache.set(id, c); }
+    catch (e) { if ($("#pc")) $("#pc").innerHTML = `<div class="note">Couldn't load the chart: ${esc(e.message)}</div>`; return; }
+  }
+  if (state.sel === id && $("#pc")) drawHistory($("#pc"), c.data);
+}
+// Short money for axis labels: 1,234g · 12.5g · 45s · 7c
+function moneyShort(c) {
+  if (c >= 10000) { const g = c / 10000; return (g >= 100 ? Math.round(g).toLocaleString() : +g.toFixed(g >= 10 ? 1 : 2)) + "g"; }
+  if (c >= 100) return Math.round(c / 100) + "s";
+  return Math.round(c) + "c";
+}
+function niceTicks(lo, hi, n = 4) {
+  const span = hi - lo || Math.abs(hi) || 1, raw = span / n, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(k => k * mag).find(k => span / k <= n) || 10 * mag;
+  const t0 = Math.floor(lo / step) * step, out = [];
+  for (let v = t0; v <= hi + step * 1e-9; v += step) out.push(v);
+  if (out[out.length - 1] < hi) out.push(out[out.length - 1] + step);
+  return out;
+}
+const hm = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function drawHistory(box, d) {
+  const hrs = d.hours, snaps = d.snapshots;
+  const vals = hrs.map(x => x.sale_median).concat(snaps.map(x => x.q25)).filter(v => v != null);
+  if (!hrs.length || !vals.length) {
+    box.innerHTML = `<div class="note">No sales or listings for this item in the last 24 hours.</div>`; return;
+  }
+  const W = Math.max(260, box.clientWidth || 340), L = 44, R = 6, T = 7, PH = 132, GAP = 18, VH = 34, B = 18, H = PH + GAP + VH + B;
+  const t0 = d.start, t1 = d.end, x = t => L + (t - t0) / Math.max(1, t1 - t0) * (W - L - R);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.08 || hi * 0.1 || 1; lo = Math.max(0, lo - pad); hi += pad;
+  const ticks = niceTicks(lo, hi); lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const y = v => PH - (v - lo) / (hi - lo || 1) * (PH - T);
+  const maxU = Math.max(1, ...hrs.map(x => x.units_sold)), vy = u => PH + GAP + VH - u / maxU * VH;
+  const mid = b => (b.start + b.end) / 2;
+  let g = "";
+  for (const v of ticks) g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axl" x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${moneyShort(v)}</text>`;
+  g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${PH + GAP + VH}" y2="${PH + GAP + VH}"/>`;
+  g += `<text class="axl" x="${L - 6}" y="${PH + GAP + 7}" text-anchor="end">${maxU.toLocaleString()}</text><text class="axl" x="${L - 6}" y="${PH + GAP + VH}" text-anchor="end">0</text>`;
+  // x ticks: every 3 or 6 local hours, on the hour
+  const pxH = (W - L - R) / Math.max(1, (t1 - t0) / 3600), step = [3, 4, 6, 12].find(k => k * pxH >= 52) || 24;
+  const first = new Date(t0 * 1000); first.setMinutes(0, 0, 0);
+  for (let t = first.getTime() / 1000 + 3600; t < t1; t += 3600) {
+    const dt = new Date(t * 1000), hr = dt.getHours();
+    if (hr % step) continue;
+    const lab = hr === 0 ? dt.toLocaleDateString([], { weekday: "short" }) : dt.toLocaleTimeString([], { hour: "numeric" });
+    g += `<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="${PH + GAP + VH}" y2="${PH + GAP + VH + 4}"/><text class="axl" x="${x(t)}" y="${H - 3}" text-anchor="middle"${hr === 0 ? ' style="font-weight:600"' : ""}>${lab}</text>`;
+  }
+  // the selected hour of the hourly slider
+  const selI = state.hours === "hourly" && state.at ? hrs.findIndex(b => b.end === state.at) : -1;
+  if (selI >= 0) g += `<rect class="band" x="${x(hrs[selI].start)}" y="${T - 4}" width="${Math.max(2, x(hrs[selI].end) - x(hrs[selI].start))}" height="${PH + GAP + VH - T + 4}" rx="3"/>`;
+  // units sold, one bar per hour (2px gaps)
+  hrs.forEach((b, i) => {
+    if (!b.units_sold) return;
+    const x0 = x(b.start) + 1, w = Math.max(1, x(b.end) - x(b.start) - 2), top = vy(b.units_sold);
+    g += `<path class="vol${i === selI ? " on" : ""}" d="M${x0},${PH + GAP + VH}V${top + Math.min(2, PH + GAP + VH - top)}q0,-2 2,-2h${Math.max(0, w - 4)}q2,0 2,2V${PH + GAP + VH}Z"/>`;
+  });
+  // q25 of listings, per snapshot (breaks where nothing was listed)
+  const path = (pts) => { let p = "", pen = false; for (const [px, py] of pts) { if (py == null) { pen = false; continue; } p += (pen ? "L" : "M") + px.toFixed(1) + "," + py.toFixed(1); pen = true; } return p; };
+  g += `<path class="s2" fill="none" stroke-width="2" stroke-linejoin="round" d="${path(snaps.map(s => [x(s.ts), s.q25 == null ? null : y(s.q25)]))}"/>`;
+  // median sale price, per hour (breaks on hours with no sales)
+  g += `<path class="s1" fill="none" stroke-width="2" stroke-linejoin="round" d="${path(hrs.map(b => [x(mid(b)), b.sale_median == null ? null : y(b.sale_median)]))}"/>`;
+  hrs.forEach((b, i) => { if (b.sale_median != null) g += `<circle class="dot" data-i="${i}" cx="${x(mid(b))}" cy="${y(b.sale_median)}" r="3.5"/>`; });
+  g += `<line class="xh" id="pcX" y1="${T - 4}" y2="${PH + GAP + VH}" style="display:none"/>`;
+  const sold = hrs.reduce((a, b) => a + b.units_sold, 0);
+  box.innerHTML = `<div class="pc-legend"><span><i style="background:var(--s1)"></i>Median sale price</span><span><i style="background:var(--s2)"></i>q25 of listings</span><span><i class="bar" style="background:var(--vol)"></i>Units sold</span></div>
+    <div class="pc-read" id="pcTip" aria-live="polite"></div>
+    <svg id="pcSvg" viewBox="0 0 ${W} ${H}" height="${H}" tabindex="0" role="img" aria-label="Median sale price and q25 listing price over the last 24 hours; ${sold.toLocaleString()} units sold. Use the arrow keys to step through the hours.">${g}</svg>
+    <details><summary>Show as a table</summary><table><thead><tr><th>Hour</th><th>Sold</th><th>Median sale</th><th>q25 listed</th></tr></thead><tbody>${
+      hrs.slice().reverse().map(b => `<tr><td>${hm(b.start)}–${hm(b.end)}</td><td>${b.units_sold.toLocaleString()}</td><td>${money(b.sale_median)}</td><td>${money(q25At(snaps, b.end))}</td></tr>`).join("")}</tbody></table></details>`;
+  // crosshair + tooltip, snapped to the nearest hour
+  const svg = $("#pcSvg"), tip = $("#pcTip"), xh = $("#pcX");
+  let cur = -1;
+  const rest = selI >= 0 ? selI : hrs.length - 1;  // what the readout shows when the pointer leaves
+  const show = (i, hot = true) => {
+    cur = hot ? i : -1; const b = hrs[i], cx = x(mid(b)), q = q25At(snaps, b.end);
+    xh.setAttribute("x1", cx); xh.setAttribute("x2", cx); xh.style.display = hot ? "" : "none";
+    svg.querySelectorAll(".dot").forEach(c => c.classList.toggle("hot", hot && +c.dataset.i === i));
+    tip.innerHTML = `<div class="t">${fmtTime(b.start)} – ${hm(b.end)}${hot ? "" : " (hover for other hours)"}</div>
+      <span class="r"><i style="background:var(--s1)"></i><b>${money(b.sale_median)}</b><span>median sale</span></span>
+      <span class="r"><i style="background:var(--s2)"></i><b>${money(q)}</b><span>q25 listed</span></span>
+      <span class="r"><i style="background:var(--vol)"></i><b>${b.units_sold.toLocaleString()}</b><span>sold</span></span>`;
+  };
+  const hide = () => show(rest, false);
+  hide();
+  const nearest = clientX => {
+    const r = svg.getBoundingClientRect(), vx = (clientX - r.left) / r.width * W;
+    let best = 0; hrs.forEach((b, i) => { if (Math.abs(x(mid(b)) - vx) < Math.abs(x(mid(hrs[best])) - vx)) best = i; });
+    return best;
+  };
+  svg.onpointermove = e => show(nearest(e.clientX));
+  svg.onpointerleave = hide; svg.onblur = hide;
+  svg.onfocus = () => show(cur >= 0 ? cur : hrs.length - 1);
+  svg.onkeydown = e => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); show(Math.min(hrs.length - 1, Math.max(0, (cur < 0 ? hrs.length - 1 : cur) + (e.key === "ArrowRight" ? 1 : -1)))); }
+    else if (e.key === "Escape") hide();
+  };
+}
+// q25 of the last snapshot at or before ts
+function q25At(snaps, ts) { let v = null; for (const s of snaps) { if (s.ts > ts) break; v = s.q25; } return v; }
 async function runPlan(id) {
   const box = $("#planOut"), byCount = state.planMode === "count";
   const amt = byCount ? parseInt(state.count, 10) : parseFloat(state.gold);
