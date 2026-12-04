@@ -29,7 +29,6 @@ h1 a { color: inherit; text-decoration: none; }
 .seg button + button { border-left: 1px solid var(--border); }
 .seg button[aria-pressed="true"] { background: rgba(37,125,224,.12); color: var(--text); font-weight: 600; }
 .lbl { font-size: 12px; color: var(--muted); margin-right: 4px; }
-a.link { color: var(--accent); font-size: 13px; text-decoration: none; }
 .status { padding: 0 16px 8px; color: var(--muted); font-size: 12px; }
 #map { position: relative; flex: 1; min-height: 420px; margin: 0 16px; }
 .sector { position: absolute; overflow: hidden; }
@@ -191,7 +190,6 @@ a.link { color: var(--accent); font-size: 13px; text-decoration: none; }
     <button data-v="2" aria-pressed="true">2h</button><button data-v="6">6h</button><button data-v="24">24h</button><button data-v="all">All</button><button data-v="hourly" title="Step through the last 24 hours one hour at a time">Hourly</button></span></span>
   <span><span class="lbl">Color</span><span class="seg" id="color">
     <button data-v="margin" aria-pressed="true">Margin %</button><button data-v="profit">Profit each</button><button data-v="risk" title="Profit weighted by the chance one sells within 24 hours at a copper under the lowest price, after the price drifts">Risk-adjusted</button></span></span>
-  <a class="link" href="/chart">Price chart →</a>
 </header>
 <section class="hourly" id="hourly" hidden aria-label="Pick an hour">
   <div class="hr-top">
@@ -316,7 +314,7 @@ function render() {
   }
   if (!d.recipes) {
     $("#status").textContent = "";
-    map.innerHTML = `<div class="empty">No recipes in the database yet. Run <code>python -m fah recipes --all</code> once in the project folder (it reads every profession recipe from Blizzard's API, about a minute), then reload this page.</div>`;
+    map.innerHTML = `<div class="empty">No recipes in the database yet. Run <code>python -m fah recipes</code> once in the project folder (it reads every profession recipe from Blizzard's API, about a minute), then reload this page.</div>`;
     $("#legend").innerHTML = ""; return;
   }
   const span = d.end - d.start, hrs = span / 3600;
@@ -599,7 +597,6 @@ async function openItem(id, rerender = true) {
   const onMap = state.data && state.data.tiles.some(t => t.product === id);
   let h = `<button class="x" id="px" aria-label="Close">×</button><h2>${esc(d.name || "Item " + d.item)}</h2>
     <h4>Last 24 hours</h4><div class="pc" id="pc"><div class="note">Loading the chart…</div></div>
-    <a href="/chart?item=${d.item}" target="_blank">Every listing, all snapshots →</a>
     ${marketBlock(d)}
     <h4>${d.at ? "Sales in this hour" : "Sales in the window"}</h4>
     <div class="row"><span>Units sold</span><span>${d.units_sold.toLocaleString()}</span></div>

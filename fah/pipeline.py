@@ -1,4 +1,4 @@
-"""Fetch snapshots into the store, and run the analysis over stored data."""
+"""Fetch auction house snapshots into the store and look up item names."""
 
 from __future__ import annotations
 
@@ -7,14 +7,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .config import Config
-from .opportunities import (Opportunity, find_crafts, find_cross_house, find_flips,
-                            find_vendor_flips, load_recipes, rank)
 from .stats import ItemStats, estimate_sales, normalize, summarize
 from .store import (Store, latest_snapshot, listings_signature, snapshot_listings, snapshot_times,
                     summary_times)
 from . import market
-
-KINDS = ("flip", "vendor", "cross-house", "craft")
 
 
 def same_as_previous(prev: dict[int, tuple], listings) -> bool:
@@ -219,36 +215,3 @@ def lookup_items(client, store: Store, houses: list[int], limit: int, log=print,
     log(f"  looked up {n} items, {total - n:,} still to look up")
     return n
 
-
-def _stats_from_store(store: Store, house_id: int) -> dict[str, ItemStats]:
-    _, listings = store.latest_listings(house_id)
-    stats = summarize(listings)
-    latest = store.latest(house_id)
-    for key, st in stats.items():
-        row = latest.get(key)
-        if row:
-            st.est_sold_per_day = row["est_sold_per_day"]
-    return stats
-
-
-def analyze(store: Store, cfg: Config, houses: list[int] | None = None,
-            kinds: tuple[str, ...] = KINDS, limit: int = 40, now: int | None = None) -> list[Opportunity]:
-    houses = houses or cfg.houses or store.houses()
-    all_stats = {h: _stats_from_store(store, h) for h in houses}
-    all_hist = {h: store.history(h, cfg.history_days, now) for h in houses}
-    vendor = store.vendor_prices()
-    recipes = load_recipes(cfg.recipes_path) if "craft" in kinds else []
-    opps: list[Opportunity] = []
-    for h in houses:
-        if "flip" in kinds:
-            opps += find_flips(h, all_stats[h], all_hist[h], cfg)
-        if "vendor" in kinds:
-            opps += find_vendor_flips(h, all_stats[h], vendor, cfg)
-        if "craft" in kinds and recipes:
-            opps += find_crafts(h, all_stats[h], all_hist[h], recipes, cfg)
-    if "cross-house" in kinds and len(houses) > 1:
-        opps += find_cross_house(all_stats, all_hist, cfg)
-    names = store.names()
-    for o in opps:
-        o.name = names.get(o.item_id, "")
-    return rank(opps, limit)

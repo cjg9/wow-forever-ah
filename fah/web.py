@@ -1,24 +1,17 @@
-"""Local web app that graphs item prices from the stored raw listings.
+"""Local web app: the crafting profit heatmap.
 
     python -m fah web            -> http://127.0.0.1:8765
 
-Standard library only. Two pages:
+Standard library only. One page:
     /        heatmap.html: crafting profit by profession (see fah/craft.py)
-    /chart   web.html: one item's listings over time
-and the JSON endpoints behind them:
+and the JSON endpoints behind it:
     /api/heatmap?hours=2                crafted items sold, with profit per item
     /api/item?item=249409&hours=2       one item: sales, listings, recipes that make it
     /api/plan?item=249409&gold=100      shopping list for crafting it with a budget
     /api/history?item=249409&hours=24   one item's hourly sale price and listing q25 (panel chart)
+    /api/search?q=dye                   items by name, most listed first
     /api/status                         latest snapshot, snapshot count, collector state
     /healthz                            "ok" (for a host's health check)
-    /api/search?q=dye                   items by name, most listed first
-    /api/series?item=249409             every snapshot, with each one's listings
-
-The page plots every listing's unit price per snapshot, plus "q25": the
-lower-half median (sort the snapshot's listings by unit price, keep the cheaper
-half, take the median of that half). By default every unit counts once (a stack
-of 20 counts 20 times); weight=listing counts each listing once instead.
 """
 
 from __future__ import annotations
@@ -32,45 +25,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .store import item_counts, item_listings, latest_snapshot, snapshot_times
+from .store import item_counts, latest_snapshot, snapshot_times
 
 HERE = Path(__file__).parent
-PAGES = {"/": "heatmap.html", "/index.html": "heatmap.html", "/chart": "web.html"}
-MAX_HOURS = 24 * 14
-
-
-# --- the statistic ---------------------------------------------------------------
-def _kth(groups: list[tuple[int, int]], k: int) -> int:
-    """k-th smallest (0-based) value in sorted (price, count) groups."""
-    seen = 0
-    for price, count in groups:
-        seen += count
-        if k < seen:
-            return price
-    raise IndexError(k)
-
-
-def lower_half_median(listings: list[tuple[int, int]], weight: str = "unit") -> float | None:
-    """Median of the cheaper half of (unit_price, quantity) listings.
-
-    weight="unit": each unit is one sample. weight="listing": each listing is one.
-    The cheaper half is the first max(1, n // 2) samples in price order; with an
-    odd n the middle sample belongs to the upper half. An even-sized half takes
-    the mean of its two middle samples.
-    """
-    groups: dict[int, int] = {}
-    for price, qty in listings:
-        if price and price > 0:
-            n = max(1, qty or 1) if weight == "unit" else 1
-            groups[price] = groups.get(price, 0) + n
-    ordered = sorted(groups.items())
-    total = sum(c for _, c in ordered)
-    if not total:
-        return None
-    half = max(1, total // 2)
-    if half % 2:
-        return float(_kth(ordered, half // 2))
-    return (_kth(ordered, half // 2 - 1) + _kth(ordered, half // 2)) / 2
+PAGES = {"/": "heatmap.html", "/index.html": "heatmap.html"}
 
 
 # --- queries ---------------------------------------------------------------------
@@ -117,46 +75,6 @@ def search(db: sqlite3.Connection, house: int, q: str, limit: int = 20) -> list[
     rows.sort(key=lambda r: (-counts.get(r[0], (0, 0))[0], r[1]))
     return [{"id": iid, "name": name, "listings": counts.get(iid, (0, 0))[0],
              "units": counts.get(iid, (0, 0))[1] or 0} for iid, name in rows[:limit]]
-
-
-def series(db: sqlite3.Connection, house: int, item_id: int, hours: float | None = None,
-           weight: str = "unit", end: int | None = None) -> dict:
-    """One point per snapshot: every snapshot by default, or the `hours` before the latest.
-
-    Each point carries q25 (the lower-half median) and the snapshot's listings as
-    [unit_price, units, listing_count] groups. Snapshots where the item had no priced
-    listings come back with q25 None, so the chart shows a gap.
-    """
-    hours = min(max(float(hours), 1), MAX_HOURS) if hours else None
-    if end is None:
-        end = latest_snapshot(db, house)
-    name = db.execute("SELECT name FROM items WHERE item_id=?", (item_id,)).fetchone()
-    out = {"item": item_id, "name": name[0] if name and name[0] else None, "house": house,
-           "weight": weight, "hours": hours, "start": None, "end": end, "points": []}
-    if end is None:
-        return out
-    start = int(end - hours * 3600) if hours else 0
-    out["start"] = start
-    by_ts: dict[int, list[tuple[int, int, int]]] = {t: [] for t in snapshots(db, house, start) if t <= end}
-    grouped: dict[tuple[int, int], list[int]] = {}
-    for ts, price, qty in item_listings(db, house, item_id, start, end):
-        if price and price > 0:
-            g = grouped.setdefault((ts, price), [0, 0])
-            g[0] += qty or 0
-            g[1] += 1
-    for (ts, price), (qty, n) in grouped.items():
-        by_ts.setdefault(ts, []).append((price, qty, n))
-    if by_ts and not hours:
-        out["start"] = min(by_ts)
-    for ts in sorted(by_ts):
-        groups = by_ts[ts]
-        # Counting by listing is the unit rule with each price's listing count as its weight.
-        value = lower_half_median([(p, q if weight == "unit" else n) for p, q, n in groups])
-        out["points"].append({
-            "ts": ts, "q25": value, "listing_groups": sorted([p, q, n] for p, q, n in groups),
-            "min": min((p for p, _, _ in groups), default=None),
-            "listings": sum(n for _, _, n in groups), "units": sum(q for _, q, _ in groups)})
-    return out
 
 
 # --- server ----------------------------------------------------------------------
@@ -265,12 +183,6 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
                     self._json(status(db(), h))
                 elif url.path == "/api/search":
                     self._json(search(db(), h, q.get("q", "")), cache=True)
-                elif url.path == "/api/series":
-                    if not q.get("item", "").isdigit():
-                        return self._json({"error": "item must be a numeric item id"}, 400)
-                    weight = "listing" if q.get("weight") == "listing" else "unit"
-                    hours = float(q["hours"]) if q.get("hours") not in (None, "", "all") else None
-                    self._json(series(db(), h, int(q["item"]), hours, weight))
                 else:
                     self._json({"error": "not found"}, 404)
             except ValueError as e:
@@ -290,7 +202,7 @@ def serve(db_path: str, house: int, host: str = "127.0.0.1", port: int = 8765,
     connect(db_path).close()  # fail early with a clear message if the database is missing
     server = ThreadingHTTPServer((host, port), make_handler(db_path, house))
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}/"
-    print(f"Crafting heatmap and price charts for house {house} at {url}  (Ctrl+C to stop)", flush=True)
+    print(f"Crafting heatmap for house {house} at {url}  (Ctrl+C to stop)", flush=True)
     if open_browser:
         threading.Timer(0.5, webbrowser.open, (url,)).start()
     try:

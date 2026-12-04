@@ -1,86 +1,63 @@
-# Forever AH: gold finder for WoW: Forever
+# Forever AH: crafting profit heatmap for WoW: Forever
 
-A small command-line tool that reads the WoW: Forever auction houses through
-Blizzard's Battle.net API, keeps a price history, and ranks ways to make gold:
+Reads the WoW: Forever auction house (house 110 by default) through Blizzard's
+Battle.net API, stores a snapshot of every listing on a timer, infers what sold
+between snapshots, and shows which crafts make a profit: a heatmap of crafted
+items by profession, an item panel with a 24-hour price chart, and a batch
+planner. It runs locally (`python -m fah web`) and live on Vercel.
 
-| Type | What it finds | Risk |
-| --- | --- | --- |
-| `vendor` | Listings priced below what a vendor pays for the item | None: buy and vendor |
-| `flip` | Listings far under the item's normal price in the same house | Low to medium |
-| `cross-house` | Items cheaper in one house than in another house of the same ruleset (for example Horde to Blackwater). Alliance to Horde routes are off by default, since those characters can't trade (set `allow_alliance_horde = true` to allow them) | Medium: slow to move goods |
-| `craft` | Recipes whose product sells for more than buying the reagents costs right now | Medium: needs the profession |
-
-Each result tells you where to buy, how many, the most to pay per unit, what to
-list at, the expected profit after the AH cut, and a 0 to 1 confidence score.
-
-Python 3.11+ with no third-party dependencies.
+Python 3.11+ with no third-party dependencies (the hosted Postgres path uses `pg8000`).
 
 ## Quick start
 
 ```bash
-# 1. Try it on synthetic data, with no account needed
-python -m fah demo
-
-# 2. Get API credentials: https://develop.battle.net/access/clients (create a client)
+# 1. Get API credentials: https://develop.battle.net/access/clients (create a client)
 #    and put them in a .env file in the project folder (it is git-ignored):
 cp .env.example .env    # then fill in BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET
 #    Real environment variables, if set, take priority over .env.
 
-# 3. Optional: copy and edit settings
+# 2. Optional: copy and edit settings
 cp config.example.toml config.toml
-cp recipes.example.json recipes.json
 
-# 4. See the houses, take a snapshot, and scan
-python -m fah houses
-python -m fah fetch
-python -m fah scan
+# 3. Import the profession recipes once, then collect snapshots (hourly; collect.bat runs it)
+python -m fah recipes
+python -m fah collect
 
-# Or keep it running: fetch and scan every hour
-python -m fah watch --every 60
+# 4. Open the heatmap (another window; it reads the database while collect writes)
+python -m fah web
 ```
 
-Every command uses house 110 by default (the `houses` setting). Pass
-`--houses` to use others; cross-house arbitrage needs two or more.
+Every command uses house 110 by default (the `houses` setting). `pip install .`
+also gives you a `fah` command.
 
-`pip install .` also gives you a `fah` command.
-
-**Run `fetch` regularly.** One snapshot can only spot gaps in the current
-listings. Hourly snapshots (the API refreshes about hourly) build the history
-that makes reference prices trustworthy and lets the tool estimate how fast each
-item sells. Confidence scores rise as history builds up.
+Sales are inferred from consecutive snapshots, so the heatmap fills in once
+`collect` has saved at least two.
 
 ## Commands
 
 | Command | Does |
 | --- | --- |
 | `houses` | Lists the auction houses and their ids |
-| `fetch [--houses ids] [--item-lookups N]` | Snapshots houses (items and commodities) into SQLite, and looks up names and vendor prices for new items |
-| `scan [--houses ids] [--kinds flip,vendor,cross-house,craft] [--limit N] [--format table\|csv\|json\|list] [--shopping-list FILE]` | Ranks opportunities from the latest stored snapshot (works offline) |
-| `watch --every MIN` | `fetch` then `scan` on a timer |
+| `fetch [--houses ids] [--item-lookups N]` | Takes one snapshot (items and commodities) into the database, and looks up names and vendor prices for new items |
 | `collect [--every MIN] [--rounds N]` | Fetches every 60 minutes and prints one line per round (`collect.bat` runs it). Data identical to the last snapshot is not stored again. Snapshots older than 24 hours are deleted after each round (`FAH_RETENTION_HOURS`, 0 keeps everything). API errors and rate limits are logged and retried next round. Each round also looks up item names until every listed item is known. On Windows it keeps the PC from idling into sleep while running, and logs when a round starts late |
 | `items [--workers N]` | Looks up names and vendor prices for every stored item not yet in the `items` table, 20 requests at a time. Safe to re-run; it skips items already done |
-| `recipes --all` | Imports every profession recipe from Blizzard's API into the `recipes` table (for the heatmap). `recipes ID [ID ...]` adds single recipes to `recipes.json` instead |
-| `demo` | Runs everything on synthetic data |
+| `recipes` | Imports every profession recipe from Blizzard's API into the `recipes` table (for the heatmap). `--all` is still accepted and does the same |
 | `plot ITEM [--houses ids] [--name NAME] [--out FILE]` | Charts an item's min buyout and median per snapshot into `charts/` (needs `pip install matplotlib`; ITEM is an id or a cached name) |
-| `web [--port 8765] [--house ID] [--no-browser]` | Opens the crafting profit heatmap at http://127.0.0.1:8765/ and the price chart at /chart (no extra packages) |
-| `serve [--port $PORT] [--no-collect]` | Web app and collector in one process, for hosting: listens on 0.0.0.0, never opens a browser, imports recipes on first start if the database has none. See [Deploying](#deploying-as-a-live-service) |
+| `web [--port 8765] [--house ID] [--no-browser]` | Opens the crafting profit heatmap at http://127.0.0.1:8765/ (no extra packages) |
+| `serve [--port $PORT] [--no-collect]` | Web app and collector in one process, for hosting: listens on 0.0.0.0, never opens a browser, imports recipes on first start if the database has none. See [Deploying](#self-hosting-with-docker-alternative) |
 | `compact [--hours H]` | Upgrades an older database to the compact layout, drops snapshots older than H hours (default 24) and shrinks the file |
-
-`--format list` prints a plain buy list. `--shopping-list FILE` writes a
-`Title^Item^Item` string that shopping list addons such as Auctionator can
-import (names only; use the buy list for price caps).
 
 ## Web app
 
 `python -m fah web` starts a small local server (standard library only) and opens
 it in your browser. It reads `fah.sqlite` read-only, so it can run next to
 `collect`. `python -m fah serve` runs both in one process (see
-[Deploying](#deploying-as-a-live-service)).
+[Deploying](#self-hosting-with-docker-alternative)).
 
-### Crafting heatmap (main page)
+### Crafting heatmap
 
 A treemap of crafted items grouped by profession ("sector"). Run
-`python -m fah recipes --all` once first so the database has the recipes.
+`python -m fah recipes` once first so the database has the recipes.
 
 - **Sales.** Blizzard's API has no sale records, so sales are inferred from
   consecutive snapshots: a listing that disappeared, or whose stack shrank, while
@@ -163,20 +140,15 @@ collect round.
 - **Buyers are busiest**: sale events by hour of day across the whole house, in your
   time, weighted over two weeks. It firms up once two weeks are collected.
 
-### Price chart (/chart)
+- **Price chart** (in the item panel): the last 24 hours of the item's median sale
+  price and units sold per hour, and the q25 of its listings per snapshot (q25 is
+  the lower-half median: sort the listings by unit price, keep the cheaper half,
+  take that half's median, counting every unit once).
 
-Search an item by name (ids aren't matched; names fill in as `items` runs). The
-chart shows every stored snapshot by default (3d and 24h buttons narrow it): each
-dot is one listing's unit price, spread sideways within its snapshot's column.
-**q25** is drawn as a dotted horizontal line across each snapshot. It is the
-lower-half median: sort the listings by unit price, keep the cheaper half, and
-take that half's median. For q25 every unit counts once by default (a stack of 20
-counts 20 times); "Per listing" counts each listing once. Bid-only listings are
-left out. Placeholder listings far above typical prices are drawn as triangles at
-the top unless "Show outliers" is ticked.
-
-JSON endpoints: `/api/heatmap?hours=2`, `/api/status`, `/healthz`, `/api/search?q=dye`,
-`/api/series?item=249409[&hours=24][&weight=listing]`.
+JSON endpoints: `/api/heatmap?hours=2`, `/api/item?item=249409`,
+`/api/plan?item=249409&gold=100` (or `&count=100`), `/api/history?item=249409`,
+`/api/search?q=dye`, `/api/status`, `/healthz`. `&at=<ts>` on heatmap, item and
+plan picks one hour of the timeline.
 
 ## Database
 
@@ -266,63 +238,22 @@ docker run -d --restart unless-stopped -p 80:8765 -v fah-data:/data \
 To start with the data you already have instead of an empty database, copy
 `fah.sqlite` into the volume (as `/data/fah.sqlite`) before the first start.
 
-### Hosting choice: Oracle Cloud Always Free
+Notes for an Oracle Cloud Always Free VM running this image are in
+[deploy/ORACLE.md](deploy/ORACLE.md). They were set aside when the app went live
+on Vercel and are untested.
 
-The chosen host is an Oracle Cloud Always Free VM: always on, with a real disk,
-running the Docker image above. Step-by-step setup is in
-[deploy/ORACLE.md](deploy/ORACLE.md), and `deploy/oracle-setup.sh` does the
-install on the VM (re-run it after `git pull` to deploy new code).
-
-### Why not Vercel as-is
-
-Vercel's free (Hobby) plan runs code as short serverless functions: there is no
-process that stays up to collect hourly, no disk that survives between requests,
-and its own cron jobs run at most once a day on Hobby. Running there would mean
-moving the database to a hosted one (Turso/libSQL or Supabase Postgres) and the
-collector to a scheduled job elsewhere (for example an hourly GitHub Actions
-workflow). The service above needs none of that: any host that keeps one small
-container running with a persistent disk will do.
-
-## How it works
+## How the collector stores a snapshot
 
 1. **Normalize.** Every listing becomes a per-unit buyout price. Commodities use
    `unit_price`, other items use `buyout / quantity`, and bid-only listings are
-   skipped. Items with different random suffixes ("of the Eagle") are kept apart.
-2. **Market value.** For each item the tool averages the cheapest 15 to 30% of
-   supply, weighted by quantity, stopping at any 20% price jump and dropping
-   outliers. This ignores both a lone cheap listing and a wall of overpriced ones.
-   With 3 or more snapshots in the last `history_days`, the median of past market
-   values becomes the reference price.
-3. **Sales rate.** Listings that vanish between two snapshots taken within 6 hours
-   of each other, while they still had LONG or VERY_LONG time left, are counted
-   as sold. Cancels count too, so treat it as an upper bound.
-4. **Opportunities.**
-   * *Flip:* buy cheapest-first while the price stays below
-     `reference x (1 - AH cut) / (1 + min_margin)`. List just under the next
-     seller you didn't buy out. Buy no more than about 3 days of sales. If cheap
-     stock would be left over, there's no flip, since it would undercut you.
-   * *Vendor:* any listing under the item's vendor sell price.
-   * *Cross-house:* the same logic, buying in house A and pricing against house B
-     with B's AH cut. Only houses of the same ruleset are paired.
-   * *Craft:* reagents are priced by walking the real listings for a batch of
-     about one day of the product's sales. Reagents from vendors use the fixed
-     price from `recipes.json`.
-5. **Rank** by `profit x confidence`. Confidence drops with little history, slow
-   sales, or a supply spike that suggests a falling market.
-
-## Recipes file
-
-```json
-[
-  {"name": "Healing Potion", "product": 929, "yield": 1,
-   "reagents": {"2453": 1, "2450": 1, "3372": 1},
-   "vendor_reagents": {"3372": 40}}
-]
-```
-
-`reagents` maps item id to quantity per craft. `vendor_reagents` maps item id to
-the vendor's price in copper. `python -m fah recipes <recipe ids>` fills this in
-from the API when the recipe endpoint has the data.
+   kept with price 0 (the heatmap ignores them). Items with different random
+   suffixes ("of the Eagle") are kept apart.
+2. **Skip unchanged data.** A snapshot identical to the previous one (same auction
+   ids, quantities and prices) is not stored again.
+3. **Store.** The raw listings go into `auction_items` and a per-item summary
+   (min, p25, median, a robust market value, and a rough sold-per-day estimate)
+   into `prices`. The heatmap and panel work from the raw listings; `fah plot`
+   charts the `prices` summaries.
 
 ## About the WoW: Forever API
 
@@ -340,8 +271,8 @@ has observed as of late November 2026 (Blizzard API forum threads 60334 and
   out wrong. Hardcore houses currently return no auctions.
 * About 40% of item ids have no static record yet, so some results show
   `item 12345` instead of a name. Missing lookups are cached and not retried.
-* AH cuts default to Classic values (5% faction, 15% neutral). Change them if
-  Forever's differ.
+* The heatmap assumes a 5% AH cut on sales (`AH_CUT` in `fah/craft.py`), the
+  Classic faction-house value. Forever hasn't published its cut.
 
 If Blizzard changes a path, the endpoint helpers in `fah/api.py` are the only
 place to update.

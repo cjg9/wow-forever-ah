@@ -6,9 +6,7 @@ import unittest
 from unittest import mock
 
 from fah.config import Config, load_config
-from fah.opportunities import find_crafts, find_cross_house, find_flips, find_vendor_flips
-from fah.pipeline import analyze, ingest
-from fah.report import gold, shopping_list
+from fah.pipeline import ingest
 from fah.stats import estimate_sales, item_key, market_value, normalize, summarize
 from fah.store import add_listing_rows
 from fah.store import Store
@@ -24,7 +22,7 @@ def auction(aid, item, unit, qty=1, tl="VERY_LONG", commodity=True):
 
 
 def cfg(**kw):
-    c = Config(min_profit_copper=100, min_margin=0.1)
+    c = Config()
     for k, v in kw.items():
         setattr(c, k, v)
     return c
@@ -32,6 +30,7 @@ def cfg(**kw):
 
 class StatsTests(unittest.TestCase):
     def test_gold_format(self):
+        from fah.cli import _gold as gold
         self.assertEqual(gold(1234567), "123g 45s")
         self.assertEqual(gold(4501), "45s 01c")
         self.assertEqual(gold(7), "7c")
@@ -71,64 +70,6 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(estimate_sales(prev, cur, 12), {})
 
 
-class OpportunityTests(unittest.TestCase):
-    def test_flip_found_and_sized(self):
-        stats = summarize(normalize(
-            [auction(1, 7, 300, 2)] + [auction(10 + i, 7, 1000 + i, 5) for i in range(10)]))
-        opps = find_flips(111, stats, {}, cfg())
-        self.assertEqual(len(opps), 1)
-        o = opps[0]
-        self.assertEqual((o.units, o.max_buy_price), (2, 300))
-        self.assertLess(o.sell_price, 1000)  # undercuts the next listing
-        self.assertAlmostEqual(o.net, int(2 * o.sell_price * 0.95), delta=1)
-
-    def test_no_flip_in_tight_market(self):
-        stats = summarize(normalize([auction(i, 7, 1000 + i, 5) for i in range(10)]))
-        self.assertEqual(find_flips(111, stats, {}, cfg()), [])
-
-    def test_flip_respects_sales_cap(self):
-        hist = {"7": {"hist_market": 1000, "samples": 10, "sold_per_day": 2, "avg_qty": 75}}
-        wall = [auction(10 + i, 7, 1000, 5) for i in range(5)]
-        # 4 cheap units fit inside 3 days of sales (6): flip them all.
-        stats = summarize(normalize([auction(1, 7, 100, 4)] + wall))
-        self.assertEqual(find_flips(111, stats, hist, cfg())[0].units, 4)
-        # 50 cheap units: we could only buy 6, and the other 44 would undercut us.
-        stats = summarize(normalize([auction(1, 7, 100, 50)] + wall))
-        self.assertEqual(find_flips(111, stats, hist, cfg()), [])
-
-    def test_vendor_flip(self):
-        stats = summarize(normalize([auction(1, 7, 40, 10), auction(2, 7, 200, 10)]))
-        o = find_vendor_flips(111, stats, {7: 100}, cfg(min_profit_copper=0))
-        self.assertEqual((o[0].units, o[0].profit), (10, 600))
-
-    def test_cross_house_same_ruleset_only(self):
-        cheap = summarize(normalize([auction(i, 7, 100, 5) for i in range(5)]))
-        dear = summarize(normalize([auction(i, 7, 500, 5) for i in range(5)]))
-        c = cfg(allow_alliance_horde=True)
-        o = find_cross_house({111: cheap, 114: dear}, {}, c)
-        self.assertTrue(any(x.buy_house == 111 and x.sell_house == 114 for x in o))
-        self.assertEqual(find_cross_house({111: cheap, 113: dear}, {}, c), [])  # Normal vs PvP
-
-    def test_blackwater_cut_is_higher(self):
-        c = Config()
-        self.assertEqual(c.cut_for(117), c.neutral_cut)
-        self.assertEqual(c.cut_for(111), c.faction_cut)
-
-    def test_craft(self):
-        stats = summarize(normalize(
-            [auction(i, 1, 100, 20) for i in range(3)] + [auction(10 + i, 2, 500, 5) for i in range(3)]))
-        recipes = [{"name": "Thing", "product": 2, "yield": 1, "reagents": {"1": 2, "3": 1},
-                    "vendor_reagents": {"3": 10}}]
-        o = find_crafts(111, stats, {}, recipes, cfg())
-        self.assertEqual(len(o), 1)
-        self.assertEqual(o[0].cost, 5 * (2 * 100 + 10))
-
-    def test_craft_skipped_when_reagent_missing(self):
-        stats = summarize(normalize([auction(1, 2, 500, 5)]))
-        recipes = [{"product": 2, "reagents": {"99": 1}}]
-        self.assertEqual(find_crafts(111, stats, {}, recipes, cfg()), [])
-
-
 class StoreAndPipelineTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -138,7 +79,7 @@ class StoreAndPipelineTests(unittest.TestCase):
         self.store.db.close()
         self.tmp.cleanup()
 
-    def test_history_and_sales_flow(self):
+    def test_sales_flow(self):
         t0 = 1_000_000
         snap1 = [auction(i, 7, 1000, 5) for i in range(10)]
         ingest(self.store, 111, snap1, t0)
@@ -146,13 +87,8 @@ class StoreAndPipelineTests(unittest.TestCase):
         ingest(self.store, 111, snap2, t0 + 3600)
         latest = self.store.latest(111)
         self.assertEqual(latest["7"]["est_sold_per_day"], 15 * 24)
-        hist = self.store.history(111, 14, now=t0 + 3600)
-        self.assertEqual(hist["7"]["samples"], 2)
         self.store.save_item(7, {"name": {"en_US": "Widget"}, "sell_price": 1})
-        opps = analyze(self.store, cfg(), [111], now=t0 + 3600)
-        self.assertEqual(opps[0].name, "Widget")
-        self.assertEqual(opps[0].kind, "flip")
-        self.assertIn("Widget", shopping_list(opps))
+        self.assertEqual(self.store.names()[7], "Widget")
 
     def test_raw_auctions_table(self):
         ingest(self.store, 110, [auction(1, 7, 1000, 5), auction(2, 8, 50, 1)], 1000)
@@ -313,11 +249,14 @@ class ConfigAndApiTests(unittest.TestCase):
     def test_env_overrides_file(self):
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
             f.write('[api]\nregion = "eu"\nclient_id = "file"\n[economy]\nneutral_cut = 0.2\n'
+                    '[paths]\nretention_hours = 12\n'
                     '[house_names]\n"999" = ["Goblin", "Test"]\n')
         try:
             with mock.patch.dict(os.environ, {"BLIZZARD_CLIENT_ID": "env"}, clear=False):
                 c = load_config(f.name)
-            self.assertEqual((c.client_id, c.region, c.neutral_cut), ("env", "eu", 0.2))
+            # Settings the app no longer uses (like the old neutral_cut) are ignored.
+            self.assertEqual((c.client_id, c.region, c.retention_hours), ("env", "eu", 12))
+            self.assertFalse(hasattr(c, "neutral_cut"))
             self.assertEqual(c.label(999), "Goblin Test (999)")
         finally:
             os.unlink(f.name)
@@ -367,42 +306,7 @@ class DotenvTest(unittest.TestCase):
                 self.assertEqual(os.environ["FAH_Y"], "env")
 
 
-class CrossHouseSanityTest(unittest.TestCase):
-    def _stats(self, ladder):
-        from fah.stats import ItemStats, market_value
-        st = ItemStats("1", 1, len(ladder), sum(q for _, q in ladder))
-        st.ladder, st.min_price, st.market = ladder, ladder[0][0], market_value(ladder)
-        return st
-
-    def test_placeholder_price_and_faction_rules(self):
-        cfg = Config(min_profit_copper=100, min_margin=0.1)
-        cheap = self._stats([(100, 5)])
-        normal = self._stats([(150, 5)])
-        troll = self._stats([(99999999999, 1)])
-        # Alliance 111 cheap, Horde 114 normal, Blackwater 117 at a placeholder price.
-        opps = find_cross_house({111: {"1": cheap}, 114: {"1": normal}, 117: {"1": troll}}, {}, cfg)
-        self.assertEqual(opps, [])  # 117 is a troll price; 111 -> 114 is cross-faction
-        cfg.allow_alliance_horde = True
-        opps = find_cross_house({111: {"1": cheap}, 114: {"1": self._stats([(400, 5)])}}, {}, cfg)
-        self.assertEqual([(o.buy_house, o.sell_house) for o in opps], [(111, 114)])
-        self.assertLessEqual(opps[0].units, 5)  # capped at what the target house holds
-
-
 class WebTests(unittest.TestCase):
-    def test_lower_half_median_by_unit_and_listing(self):
-        from fah.web import lower_half_median
-        # 10 units: 1,2,3,4,5 | 6..10 -> lower half median is 3
-        self.assertEqual(lower_half_median([(p, 1) for p in range(10, 0, -1)]), 3)
-        # 4 units -> lower half [1, 2] -> 1.5
-        self.assertEqual(lower_half_median([(1, 1), (2, 1), (3, 1), (4, 1)]), 1.5)
-        # A cheap stack of 8 dominates when weighting by unit, not by listing.
-        lst = [(100, 8), (500, 1), (600, 1), (700, 1)]
-        self.assertEqual(lower_half_median(lst, "unit"), 100)
-        self.assertEqual(lower_half_median([(p, 1) for p, _ in lst], "listing"), 300)
-        self.assertEqual(lower_half_median([(42, 1)]), 42)          # single listing
-        self.assertIsNone(lower_half_median([(0, 5)]))              # bid-only ignored
-        self.assertIsNone(lower_half_median([]))
-
     def _store(self):
         tmp = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False)
         tmp.close()
@@ -421,17 +325,9 @@ class WebTests(unittest.TestCase):
         st.db.close()
         return tmp.name
 
-    def test_series_search_and_gaps(self):
-        from fah.web import connect, search, series, status
+    def test_search_and_status(self):
+        from fah.web import connect, search, status
         db = connect(self._store())
-        s = series(db, 110, 5)  # all data by default
-        self.assertEqual([p["ts"] for p in s["points"]], [1000, 4600, 8200])
-        self.assertEqual([p["q25"] for p in s["points"]], [100, 101, 102])
-        self.assertEqual(s["points"][0]["listing_groups"], [[100, 4, 1], [300, 4, 1]])
-        self.assertEqual(s["points"][-1]["listings"], 2)
-        self.assertEqual(series(db, 110, 5, hours=1)["points"][0]["ts"], 4600)  # window ends at latest
-        gap = series(db, 110, 12345)
-        self.assertEqual([p["q25"] for p in gap["points"]], [None, None, None])
         self.assertEqual(status(db, 110)["snapshots"], 3)
         self.assertEqual(search(db, 110, "cerul")[0]["id"], 5)
         self.assertEqual(search(db, 110, "5"), [])  # names only, never ids
@@ -466,19 +362,18 @@ class WebTests(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         base = f"http://127.0.0.1:{srv.server_port}"
         self.assertIn(b"Crafting heatmap", urllib.request.urlopen(base + "/").read())
-        self.assertIn(b"price graphs", urllib.request.urlopen(base + "/chart").read())
         hm = json.loads(urllib.request.urlopen(base + "/api/heatmap?hours=2").read())
         self.assertEqual(hm["recipes"], 0)
         item = json.loads(urllib.request.urlopen(base + "/api/item?item=5").read())
         self.assertEqual((item["name"], item["crafts"]), ("Cerulean Dye", []))
         hist = json.loads(urllib.request.urlopen(base + "/api/history?item=5").read())
         self.assertEqual(len(hist["snapshots"]), 3)
-        data = json.loads(urllib.request.urlopen(base + "/api/series?item=5&weight=listing").read())
-        self.assertEqual(data["points"][0]["q25"], 100)
-        data = json.loads(urllib.request.urlopen(base + "/api/series?item=5&hours=1").read())
-        self.assertEqual(len(data["points"]), 2)
         with self.assertRaises(urllib.error.HTTPError):
-            urllib.request.urlopen(base + "/api/series?item=abc")
+            urllib.request.urlopen(base + "/api/item?item=abc")
+        for gone in ("/chart", "/api/series?item=5"):  # the old listing chart page was removed
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + gone)
+            self.assertEqual(e.exception.code, 404)
         self.assertEqual(urllib.request.urlopen(base + "/healthz").read(), b"ok")
         import gzip
         req = urllib.request.Request(base + "/", headers={"Accept-Encoding": "gzip"})
