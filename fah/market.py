@@ -428,63 +428,80 @@ def hour_profile(db, house: int) -> dict:
                       for h, r in enumerate(rates)]}
 
 
+_looks: dict = {}  # (house, clock last ts, now) -> {item_id: outlook}; rows only change per collect
+
+
 def outlook(db, house: int, item_ids: list[int] | None = None, now: int | None = None) -> dict[int, dict]:
     """Per item: real sales rate, relist share, competition, undercut speed, price drift,
     sell-through hazards by position, and how sure we are. Reads only market_state rows
-    for these items (all items when None)."""
+    for these items (all items when None), sums already scaled to today and sent as
+    4-byte floats, and keeps them in memory until the next collect changes them."""
     c = _clock(db, house)
     if not c or not c["w_hours"]:
         return {}
-    cols = ", ".join(STATE_COLS)
+    W = weight(now or c["last"])
+    key = (house, c["last"], c["w_hours"], now)
+    if key not in _looks:
+        _looks.clear()
+        _looks[key] = {}
+    cache = _looks[key]
+    wcols = [x for x in STATE_COLS if x.startswith("w_")]
+    sel = ", ".join(f"CAST({x} / ? AS REAL)" if x.startswith("w_") else x for x in STATE_COLS)
+    names = list(STATE_COLS)
     if item_ids is None:
-        rows = db.execute(f"SELECT {cols} FROM market_state WHERE house_id=?", (house,)).fetchall()
+        rows = db.execute(f"SELECT {sel} FROM market_state WHERE house_id=?", [W] * len(wcols) + [house]).fetchall()
     else:
-        ids = sorted({int(i) for i in item_ids})
+        ids = sorted({int(i) for i in item_ids} - set(cache))
         rows = []
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
-            rows += db.execute(f"SELECT {cols} FROM market_state WHERE house_id=? AND item_id IN "
-                               f"({','.join('?' * len(part))})", [house, *part]).fetchall()
-    W = weight(now or c["last"])
-    H = c["w_hours"]
-    eff_hours = H / W  # hours of history, as weighted (at most about TAU)
-    out = {}
+            rows += db.execute(f"SELECT {sel} FROM market_state WHERE house_id=? AND item_id IN "
+                               f"({','.join('?' * len(part))})", [W] * len(wcols) + [house, *part]).fetchall()
+    H = c["w_hours"] / W  # hours of history, as weighted (at most about TAU)
+    eff_hours = H
     for r in rows:
-        s = dict(zip(STATE_COLS, r))
-        sold_rate = s["w_sold"] / H            # units per hour
-        event_rate = s["w_events"] / H         # buyers per hour
-        gone = s["w_sold"] + s["w_relisted"] + s["w_cancelled"]
-        fh = s["w_floor_hours"]
-        off = [s[f"w_off{b}"] for b in range(4)]
-        sp = [s[f"w_sold{b}"] for b in range(4)]
-        tot_off, tot_sold = sum(off), sum(sp)
-        base = tot_sold / tot_off if tot_off else 0.0
-        k = 6.0 * W  # prior worth 6 unit-hours at the item's overall rate
-        hazard = [(sp[b] + k * base) / (off[b] + k) for b in range(4)]
-        n_eff = s["w_events"] / W
-        out[s["item_id"]] = {
-            "item": s["item_id"], "hours": round(eff_hours, 1),
-            "sold_per_hour": sold_rate, "sold_per_day": round(sold_rate * 24, 1),
-            "buyers_per_day": round(event_rate * 24, 1),
-            "units_per_buyer": (s["w_sold"] / s["w_events"]) if s["w_events"] else 1.0,
-            "relist_share": round(s["w_relisted"] / (s["w_relisted"] + s["w_sold"]), 2)
-            if (s["w_relisted"] + s["w_sold"]) else None,
-            "cancel_share": round((s["w_relisted"] + s["w_cancelled"]) / gone, 2) if gone else None,
-            "posted_per_day": round(s["w_posted"] / H * 24, 1),
-            "undercut_per_day": round(s["w_posted_below"] / H * 24, 1),
-            "undercut_rate": s["w_posted_below"] / H,
-            "floor_drops_per_day": round(s["w_drops"] / fh * 24, 1) if fh else None,
-            "drift_per_hour": (s["w_drift"] / fh) if fh else 0.0,
-            "avg_units": round(s["w_units_hours"] / H, 1),
-            "hazard": hazard, "events": round(n_eff, 1), "events_total": s["events_total"],
-            "confidence": "high" if n_eff >= 20 else "medium" if n_eff >= 5 else "low",
-            "floor": s["floor"], "q25": s["q25"], "units": s["units"], "listings": s["listings"],
-            "at_floor": s["at_floor"], "as_of": s["cur_ts"],
-        }
-        o = out[s["item_id"]]
-        o["days_of_supply"] = round(o["units"] / (sold_rate * 24), 1) if sold_rate > 0 and o["units"] else None
-        o["flood"] = bool(o["units"] >= 3 and o["avg_units"] and o["units"] > 2 * o["avg_units"])
-    return out
+        s = dict(zip(names, r))
+        cache[s["item_id"]] = _one(s, H, eff_hours)
+    if item_ids is None:
+        return dict(cache)
+    return {i: cache[i] for i in {int(x) for x in item_ids} if i in cache}
+
+
+def _one(s: dict, H: float, eff_hours: float) -> dict:
+    """One item's outlook from its market_state row, sums scaled to now (H: weighted hours)."""
+    sold_rate = s["w_sold"] / H            # units per hour
+    event_rate = s["w_events"] / H         # buyers per hour
+    gone = s["w_sold"] + s["w_relisted"] + s["w_cancelled"]
+    fh = s["w_floor_hours"]
+    off = [s[f"w_off{b}"] for b in range(4)]
+    sp = [s[f"w_sold{b}"] for b in range(4)]
+    tot_off, tot_sold = sum(off), sum(sp)
+    base = tot_sold / tot_off if tot_off else 0.0
+    k = 6.0  # prior worth 6 unit-hours at the item's overall rate
+    hazard = [(sp[b] + k * base) / (off[b] + k) for b in range(4)]
+    n_eff = s["w_events"]
+    o = {
+        "item": s["item_id"], "hours": round(eff_hours, 1),
+        "sold_per_hour": sold_rate, "sold_per_day": round(sold_rate * 24, 1),
+        "buyers_per_day": round(event_rate * 24, 1),
+        "units_per_buyer": (s["w_sold"] / s["w_events"]) if s["w_events"] else 1.0,
+        "relist_share": round(s["w_relisted"] / (s["w_relisted"] + s["w_sold"]), 2)
+        if (s["w_relisted"] + s["w_sold"]) else None,
+        "cancel_share": round((s["w_relisted"] + s["w_cancelled"]) / gone, 2) if gone else None,
+        "posted_per_day": round(s["w_posted"] / H * 24, 1),
+        "undercut_per_day": round(s["w_posted_below"] / H * 24, 1),
+        "undercut_rate": s["w_posted_below"] / H,
+        "floor_drops_per_day": round(s["w_drops"] / fh * 24, 1) if fh else None,
+        "drift_per_hour": (s["w_drift"] / fh) if fh else 0.0,
+        "avg_units": round(s["w_units_hours"] / H, 1),
+        "hazard": hazard, "events": round(n_eff, 1), "events_total": s["events_total"],
+        "confidence": "high" if n_eff >= 20 else "medium" if n_eff >= 5 else "low",
+        "floor": s["floor"], "q25": s["q25"], "units": s["units"], "listings": s["listings"],
+        "at_floor": s["at_floor"], "as_of": s["cur_ts"],
+    }
+    o["days_of_supply"] = round(o["units"] / (sold_rate * 24), 1) if sold_rate > 0 and o["units"] else None
+    o["flood"] = bool(o["units"] >= 3 and o["avg_units"] and o["units"] > 2 * o["avg_units"])
+    return o
 
 
 # --- decisions ------------------------------------------------------------------------
@@ -627,6 +644,7 @@ def plan_advice(db, house: int, item_id: int, made: float, listings: list[tuple[
     o = outlook(db, house, [item_id]).get(item_id)
     if o is None:
         return None
+    o = dict(o)
     floor = min((u for u, _ in listings), default=o["floor"])
     if floor:
         o["floor"] = floor
