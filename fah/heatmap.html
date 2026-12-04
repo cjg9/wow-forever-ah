@@ -387,7 +387,7 @@ function showTip(t, e) {
     <div class="row"><span>Chance one sells in 24h</span><span>${P(t.market.p24)}</span></div>
     <div class="row"><span>Safe to list now</span><span>${t.market.safe_qty.toLocaleString()}</span></div>
     <div class="row big"><span>Risk-adjusted profit</span><span>${money(t.market.risk_profit)}</span></div>
-    <div class="src">${CONF[t.market.conf]} (${t.market.events} recent buyers)${t.market.flood ? ` · <span class="miss">⚠ supply surge: ${t.market.units.toLocaleString()} listed</span>` : ""}${t.market.relist != null && t.market.relist >= 0.3 ? ` · ${Math.round(t.market.relist * 100)}% of vanished lots were relists` : ""}</div>` : `<hr><div class="src">No market outlook yet for this item.</div>`}<hr>
+    <div class="src">${CONF[t.market.conf]} (${Math.round(t.market.events)} recent buyers)${t.market.flood ? ` · <span class="miss">⚠ supply surge: ${t.market.units.toLocaleString()} listed</span>` : ""}${t.market.relist != null && t.market.relist >= 0.3 ? ` · ${Math.round(t.market.relist * 100)}% of vanished lots were relists` : ""}</div>` : `<hr><div class="src">No market outlook yet for this item.</div>`}<hr>
     ${t.reagents.map(r => `<div class="row"><span>${r.qty} × ${esc(r.name)}</span><span>${r.price == null ? "?" : money(r.price * r.qty)}</span></div>
       <div class="src">${pathNote(r)}</div>`).join("")}`;
   tip.style.display = "block";
@@ -803,7 +803,7 @@ function marketBlock(d) {
   if (!m) return `<h4>Will it sell?</h4><div class="note">No market outlook yet: it builds up as the collector compares snapshots.</div>`;
   const days = m.hours >= 48 ? `${Math.round(m.hours / 24)} days` : `${Math.round(m.hours)} hours`;
   let h = `<h4>Will it sell?</h4><div class="mk">${d.at ? `<div class="note">As of now, not the hour picked on the slider.</div>` : ""}
-    <div class="row"><span>Based on</span><span><span class="conf ${m.confidence}">${CONF[m.confidence]}</span> ${m.events} recent buyers, about ${days}</span></div>
+    <div class="row"><span>Based on</span><span><span class="conf ${m.confidence}">${CONF[m.confidence]}</span> ${Math.round(m.events)} recent buyers, about ${days}</span></div>
     <div class="row"><span>Sold per day, relists removed</span><span>${m.sold_per_day.toLocaleString()} units · ${m.buyers_per_day.toLocaleString()} buyers</span></div>
     ${m.relist_share != null ? `<div class="row"><span>Vanished lots that were relists</span><span>${Math.round(m.relist_share * 100)}%</span></div>` : ""}
     <div class="row"><span>Listed now</span><span>${(m.units || 0).toLocaleString()} units (usually ${m.avg_units.toLocaleString()})${m.flood ? ` <span class="warn">⚠ surge</span>` : ""}</span></div>
