@@ -64,8 +64,12 @@ A treemap of crafted items grouped by profession ("sector"). Run
   it still had too much time left to have expired. Time left gives a minimum
   (SHORT 0, MEDIUM 30 min, LONG 2 h, VERY_LONG 12 h); a vanished listing only
   counts if that minimum covers the gap between the snapshots. The sale price is
-  the listing's unit price, the quantity the units that went. Cancelled auctions
-  look the same, so counts are an upper bound.
+  the listing's unit price, the quantity the units that went. Two kinds of vanishing
+  are left out because they are not sales (`fah/market.py`): **relists** (the lot is
+  gone and a new lot of the same item variant and stack size appeared at or below its
+  price in the same gap) and **passed-over lots** (gone while an identical cheaper lot
+  stayed listed; buyers take the cheapest first). Plain cancellations with nothing
+  posted back still look like sales.
 - **Window.** Sales from snapshot gaps inside the last 2 hours by default (6h, 24h,
   All buttons). If the last gap alone is longer, that gap is used. **Hourly** shows a
   timeline of the last 24 hours on a real time axis, in your local time zone, with
@@ -103,6 +107,38 @@ A treemap of crafted items grouped by profession ("sector"). Run
   the leftover), and revenue and profit at the median sale price after the 5% cut. Each AH purchase is checked
   against the listings up right now; when buying that many from them would cost
   over 10% more (or not enough are listed), it is flagged with the real cost.
+
+### Will it sell? (market outlook)
+
+Built for the "it looked profitable, but nobody bought mine" problem. Every collect
+round folds the snapshot pair it just compared into one small row per item
+(`market_state`, `fah/market.py`), so it costs no extra database reads. The rows hold
+running sums weighted toward the last ~3 days (a pair 3 days old counts e^-1 as much).
+On first start the outlook is seeded from the 7-day archive, one archived day per
+collect round.
+
+- **Item panel, "Will it sell?"**: units and buyers per day with relists removed, the
+  share of vanished lots that were relists, units listed now vs usual (a ⚠ surge when
+  more than twice the usual), how long that supply lasts, new undercutting units a day,
+  how often the lowest price drops and its trend, and a confidence badge from the
+  number of recent buyers (solid 20+, some 5+, few below 5).
+- **How many to list**: for three prices (a copper under the lowest, the q25, the
+  median sale) the units ahead of you, the chance one of yours sells within 24 hours,
+  and **safe to list**: the most you can post so that all of them sell within 24 hours
+  with 80% odds. Buyers are modelled as a Poisson stream at the item's recent rate,
+  each taking its usual number of units, cheapest first; undercutting lots that
+  arrive meanwhile join the queue in front of you (half the horizon's worth). A
+  listing above the lowest price sells at the rate measured for lots in that position.
+  "Plan a batch of N" fills the planner with that number.
+- **Planner**: the shopping list now says how many of the batch are likely to sell
+  within 24 hours, and warns when the batch is more than the market absorbs in a day.
+- **Risk-adjusted colour** on the map: (chance one sells within 24h at a copper under
+  the lowest price) × (the lowest price carried forward by its recent downward drift
+  over 12 hours) × 0.95, minus the reagent cost, as a margin of the cost. Unsold units
+  count as no revenue within the day, so it is deliberately cautious. Hatched tiles
+  have few recent buyers; ⚠ marks a supply surge.
+- **Buyers are busiest**: sale events by hour of day across the whole house, in your
+  time, weighted over two weeks. It firms up once two weeks are collected.
 
 - **Price chart** (in the item panel): the last 24 hours of the item's median sale
   price and units sold per hour, and the q25 of its listings per snapshot (q25 is

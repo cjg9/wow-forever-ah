@@ -10,6 +10,7 @@ import time
 import zlib
 from pathlib import Path
 
+from .market import ensure_schema as ensure_market_schema
 from .stats import ItemStats, Listing
 
 try:
@@ -152,6 +153,7 @@ class Store:
                 self.db.executescript(SCHEMA_PG_ARCHIVE)
             if self.db.execute("SELECT to_regclass('snapshot_summary')").fetchone()[0] is None:
                 self.db.executescript(SCHEMA_PG_SUMMARY)
+            ensure_market_schema(self.db, pg=True)
             self.db.commit()
             return
         new = path == ":memory:" or not Path(path).exists() or Path(path).stat().st_size == 0
@@ -162,6 +164,7 @@ class Store:
             # WAL: the web app's readers never block (or get blocked by) the collector.
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        ensure_market_schema(self.db)
         if migrate and not new:
             self.migrate()
 
@@ -239,6 +242,9 @@ class Store:
             self.db.execute("DELETE FROM auction_items WHERE house_id=? AND ts<?", (house, limit))
             self.db.execute("DELETE FROM prices WHERE house_id=? AND ts<?", (house, limit))
             self.db.execute("DELETE FROM snapshot_summary WHERE house_id=? AND ts<?", (house, limit))
+            # items not seen on the AH for 30 days leave the market outlook
+            self.db.execute("DELETE FROM market_state WHERE house_id=? AND last_ts<?",
+                            (house, limit - 30 * 86400))
         self.db.commit()
         if dropped and not self.pg:
             self.db.execute("PRAGMA incremental_vacuum")

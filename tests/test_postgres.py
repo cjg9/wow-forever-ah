@@ -26,7 +26,8 @@ def auction(aid, item, unit, qty=1, tl="VERY_LONG"):
 class PostgresTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(URL)
-        for t in ("prices", "auction_items", "items", "recipes", "meta", "archive", "snapshot_summary"):
+        for t in ("prices", "auction_items", "items", "recipes", "meta", "archive", "snapshot_summary",
+                  "market_state", "market_hours"):
             self.store.db.execute(f"DELETE FROM {t}")
         self.store.db.commit()
 
@@ -81,9 +82,9 @@ class PostgresTests(unittest.TestCase):
         st.save_recipe(1, "Cerulean Dye", "Alchemy", "Dyes", 9, 1, {7: 2, 3371: 1})
         st.db.commit()
         add_listing_rows(st.db, [
-            (110, 0, 1, 9, "9", 1, 12000, "LONG"), (110, 0, 2, 9, "9", 1, 11000, "LONG"),
+            (110, 0, 1, 9, "9", 1, 12000, "LONG"), (110, 0, 2, 9, "9", 1, 13000, "LONG"),
             (110, 0, 3, 7, "7", 5, 5000, "VERY_LONG"), (110, 0, 4, 3371, "3371", 20, 5, "LONG"),
-            (110, 3600, 2, 9, "9", 1, 11000, "LONG"), (110, 3600, 3, 7, "7", 3, 5000, "VERY_LONG")])
+            (110, 3600, 2, 9, "9", 1, 13000, "LONG"), (110, 3600, 3, 7, "7", 3, 5000, "VERY_LONG")])
         st.db.commit()
         from http.server import ThreadingHTTPServer
         from fah import craft
@@ -130,3 +131,25 @@ class PostgresTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(URL.startswith(("postgres://", "postgresql://")), "set FAH_TEST_PG to run")
+class PostgresMarketTests(unittest.TestCase):
+    def test_market_state_upserts_and_reads(self):
+        from fah import market
+        store = Store(URL)
+        for t in ("market_state", "market_hours", "meta", "archive", "auction_items", "prices", "snapshot_summary"):
+            store.db.execute(f"DELETE FROM {t}")
+        store.db.commit()
+        t = market.EPOCH + 86400
+        ingest(store, 110, [auction(i, 7, 100 + i) for i in range(1, 7)], t, archive=True)
+        ingest(store, 110, [auction(i, 7, 100 + i) for i in range(2, 7)], t + 3600, archive=True)
+        ingest(store, 110, [auction(i, 7, 100 + i) for i in range(3, 7)], t + 7200, archive=True)
+        o = market.outlook(store.db, 110, [7])[7]
+        self.assertEqual((o["events_total"], o["floor"], o["units"]), (2, 103, 4))
+        self.assertAlmostEqual(o["sold_per_day"], 24.0, places=0)
+        store.db.execute("DELETE FROM market_state")
+        store.db.execute("DELETE FROM market_hours")
+        self.assertEqual(market.backfill_day(store.db, 110, t + 7200, 0), (2, t + 7200))
+        self.assertEqual(market.outlook(store.db, 110, [7])[7]["events_total"], 2)
+        store.db.close()

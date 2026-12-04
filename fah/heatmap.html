@@ -159,6 +159,20 @@ h1 a { color: inherit; text-decoration: none; }
 .pc th { text-align: right; color: var(--muted); font-weight: 500; padding: 2px 4px; }
 .pc td { text-align: right; padding: 2px 4px; border-top: 1px solid var(--border); }
 .pc th:first-child, .pc td:first-child { text-align: left; }
+.tile.lowconf { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.28) 0 3px, transparent 3px 8px); }
+.tile .fl { position: absolute; top: 2px; right: 3px; font-size: 11px; line-height: 1; }
+.legend .hatch { display: inline-block; width: 22px; height: 10px; vertical-align: -1px; margin-right: 4px; background: #80848e repeating-linear-gradient(135deg, rgba(255,255,255,.35) 0 3px, transparent 3px 8px); border-radius: 2px; }
+.mk .conf { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 600; }
+.mk .conf.high { background: rgba(34,145,79,.15); color: #22914f; } .mk .conf.medium { background: rgba(154,107,0,.15); color: var(--gold); } .mk .conf.low { background: rgba(217,71,75,.14); color: #d9474b; }
+.mk table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 4px 0; }
+.mk th { text-align: right; color: var(--muted); font-weight: 500; padding: 2px 4px; }
+.mk td { text-align: right; padding: 3px 4px; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.mk th:first-child, .mk td:first-child { text-align: left; }
+.mk .bars { display: flex; align-items: flex-end; gap: 2px; height: 42px; margin: 6px 0 2px; }
+.mk .bars i { flex: 1; background: var(--vol); border-radius: 2px 2px 0 0; min-height: 1px; }
+.mk .bars i.top { background: var(--accent); }
+.mk .bx { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); }
+.mk .warn { color: #d9474b; }
 .empty { max-width: 640px; margin: 60px auto; color: var(--muted); text-align: center; }
 .empty code { background: var(--surface); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; color: var(--text); }
 </style>
@@ -175,7 +189,7 @@ h1 a { color: inherit; text-decoration: none; }
   <span><span class="lbl">Sales from the last</span><span class="seg" id="hours">
     <button data-v="2" aria-pressed="true">2h</button><button data-v="6">6h</button><button data-v="24">24h</button><button data-v="all">All</button><button data-v="hourly" title="Step through the last 24 hours one hour at a time">Hourly</button></span></span>
   <span><span class="lbl">Color</span><span class="seg" id="color">
-    <button data-v="margin" aria-pressed="true">Margin %</button><button data-v="profit">Profit each</button></span></span>
+    <button data-v="margin" aria-pressed="true">Margin %</button><button data-v="profit">Profit each</button><button data-v="risk" title="Profit weighted by the chance one sells within 24 hours at a copper under the lowest price, after the price drifts">Risk-adjusted</button></span></span>
 </header>
 <section class="hourly" id="hourly" hidden aria-label="Pick an hour">
   <div class="hr-top">
@@ -230,7 +244,12 @@ const SCALES = {
             labels: ["below −50%", "−50 to −20%", "−20 to −5%", "±5%", "5 to 20%", "20 to 50%", "above 50%"] },
   profit: { cuts: [-10000, -1000, -100, 100, 1000, 10000], value: t => t.profit,
             labels: ["lose 1g+", "lose 10s–1g", "lose 1–10s", "±1s", "1–10s", "10s–1g", "1g+"] },
+  risk: { cuts: [-0.5, -0.2, -0.05, 0.05, 0.2, 0.5], value: t => t.market ? t.market.risk_margin : null,
+          labels: ["below −50%", "−50 to −20%", "−20 to −5%", "±5%", "5 to 20%", "20 to 50%", "above 50%"] },
 };
+const tileVal = t => state.color === "margin" ? pct(t.margin) : state.color === "risk" ? (t.market && t.market.risk_margin != null ? pct(t.market.risk_margin) : "–") : money(t.profit, false);
+const P = p => p == null ? "–" : Math.round(p * 100) + "%";
+const CONF = { high: "solid data", medium: "some data", low: "few sales" };
 function colorFor(t) {
   const sc = SCALES[state.color], v = sc.value(t);
   if (v == null) return COLORS[3];
@@ -309,7 +328,7 @@ function render() {
 
   const sc = SCALES[state.color];
   $("#legend").innerHTML = COLORS.map((c, i) => `<span class="sw">${sc.labels[i]}<i style="background:${c}"></i></span>`).join("")
-    + `<span class="note">${state.color === "margin" ? "Margin = profit ÷ reagent cost" : "Profit for each item made"}, after the 5% auction house cut on the sale. Click a profession to zoom in, a tile for its details.</span>`;
+    + `<span class="note">${state.color === "margin" ? "Margin = profit ÷ reagent cost" : state.color === "risk" ? "Risk-adjusted margin = (chance one sells within 24h × price it likely gets − reagent cost) ÷ reagent cost" : "Profit for each item made"}, after the 5% auction house cut on the sale. <span class="hatch"></span>few sales, treat with care · ⚠ supply surge. Click a profession to zoom in, a tile for its details.</span>`;
   const groups = {};
   for (const t of tiles) (groups[t.profession] ||= []).push(t);
   const sectors = Object.entries(groups).map(([name, items]) => ({ name, items, value: items.reduce((a, t) => a + t.units, 0) }))
@@ -326,9 +345,9 @@ function render() {
       const t = r.item, idx = placed.push(t) - 1, area = r.w * r.h;
       const fs = Math.max(9, Math.min(26, Math.sqrt(area) / 6));
       const show = r.w > 34 && r.h > 24, showName = r.w > 54 && r.h > 34;
-      const val = state.color === "margin" ? pct(t.margin) : money(t.profit, false);
-      html += `<div class="tile" data-i="${idx}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;background:${colorFor(t)};font-size:${fs}px">`
-        + (showName ? `<div class="n">${esc(t.name)}</div>` : "") + (show ? `<div class="m" style="font-size:${Math.max(9, fs * 0.8)}px">${val}</div>` : "") + `</div>`;
+      const val = tileVal(t), mk = t.market || {};
+      html += `<div class="tile${mk.conf === "low" || !t.market ? " lowconf" : ""}" data-i="${idx}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;background:${colorFor(t)};font-size:${fs}px">`
+        + (showName ? `<div class="n">${esc(t.name)}</div>` : "") + (show ? `<div class="m" style="font-size:${Math.max(9, fs * 0.8)}px">${val}</div>` : "") + (mk.flood && show ? `<span class="fl" title="Supply surge: more than twice the usual units listed">⚠</span>` : "") + `</div>`;
     }
     html += `</div>`;
   }
@@ -361,7 +380,12 @@ function showTip(t, e) {
     <div class="row"><span>Median sale price</span><span>${money(t.sale_median)}</span></div>
     <div class="row"><span>You get after 5% AH cut</span><span>${money(t.sale_net)}</span></div>
     <div class="row"><span>Reagent cost each</span><span>${money(t.unit_cost)}</span></div>
-    <div class="row big"><span>Profit each</span><span>${money(t.profit)} (${pct(t.margin)})</span></div><hr>
+    <div class="row big"><span>Profit each</span><span>${money(t.profit)} (${pct(t.margin)})</span></div>
+    ${t.market ? `<hr><div class="row"><span>Sold per day, relists removed</span><span>${t.market.sold_day.toLocaleString()}</span></div>
+    <div class="row"><span>Chance one sells in 24h</span><span>${P(t.market.p24)}</span></div>
+    <div class="row"><span>Safe to list now</span><span>${t.market.safe_qty.toLocaleString()}</span></div>
+    <div class="row big"><span>Risk-adjusted profit</span><span>${money(t.market.risk_profit)}</span></div>
+    <div class="src">${CONF[t.market.conf]} (${Math.round(t.market.events)} recent buyers)${t.market.flood ? ` · <span class="miss">⚠ supply surge: ${t.market.units.toLocaleString()} listed</span>` : ""}${t.market.relist != null && t.market.relist >= 0.3 ? ` · ${Math.round(t.market.relist * 100)}% of vanished lots were relists` : ""}</div>` : `<hr><div class="src">No market outlook yet for this item.</div>`}<hr>
     ${t.reagents.map(r => `<div class="row"><span>${r.qty} × ${esc(r.name)}</span><span>${r.price == null ? "?" : money(r.price * r.qty)}</span></div>
       <div class="src">${pathNote(r)}</div>`).join("")}`;
   tip.style.display = "block";
@@ -553,7 +577,7 @@ list.addEventListener("mousedown", e => { const li = e.target.closest("li[data-i
 document.addEventListener("click", e => { if (!e.target.closest(".search")) closeResults(); });
 function pick(it) { input.value = it.name; closeResults(); input.blur(); openItem(it.id); }
 
-function pill(t) { return `<span class="pill" style="background:${colorFor(t)}">${state.color === "margin" ? pct(t.margin) : money(t.profit, false)}</span>`; }
+function pill(t) { const c = state.color === "risk" && !t.market ? { ...t } : t; if (c !== t) { const keep = state.color; state.color = "margin"; const out = `<span class="pill" style="background:${colorFor(c)}">${tileVal(c)}</span>`; state.color = keep; return out; } return `<span class="pill" style="background:${colorFor(t)}">${tileVal(t)}</span>`; }
 async function openItem(id, rerender = true) {
   state.sel = id;
   document.body.classList.add("panel-open");
@@ -573,6 +597,7 @@ async function openItem(id, rerender = true) {
   const onMap = state.data && state.data.tiles.some(t => t.product === id);
   let h = `<button class="x" id="px" aria-label="Close">×</button><h2>${esc(d.name || "Item " + d.item)}</h2>
     <h4>Last 24 hours</h4><div class="pc" id="pc"><div class="note">Loading the chart…</div></div>
+    ${marketBlock(d)}
     <h4>${d.at ? "Sales in this hour" : "Sales in the window"}</h4>
     <div class="row"><span>Units sold</span><span>${d.units_sold.toLocaleString()}</span></div>
     <div class="row"><span>Median sale price</span><span>${money(d.sale_median)}</span></div>
@@ -623,6 +648,7 @@ async function openItem(id, rerender = true) {
     if (state.planMode === "count" ? state.count : state.gold) runPlan(id);
   }
   panel.querySelectorAll("[data-item]").forEach(b => b.onclick = () => openItem(+b.dataset.item));
+  panel.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => { state.planMode = "count"; state.count = b.dataset.plan; openItem(id, false); });
   loadHistory(id);
 }
 
@@ -755,6 +781,8 @@ async function runPlan(id) {
     <div class="row"><span>Less 5% AH cut</span><span>${money(p.revenue - p.made * p.sale_median)}</span></div>
     <div class="row"><span>You receive</span><span>${money(p.revenue)}</span></div>
     <div class="row profit"><span>Profit</span><span>${money(p.profit)}</span></div>
+    ${p.market ? `<div class="row"><span>Likely to sell within 24h</span><span>${p.market.safe_qty.toLocaleString()} safely · about ${Math.round(p.market.expected_units).toLocaleString()} expected</span></div>
+      ${p.market.too_many ? `<div class="src miss">⚠ ${p.made.toLocaleString()} is more than the market is likely to absorb in a day (${p.market.safe_qty.toLocaleString()} safe at a copper under the lowest price; ${(p.market.units_listed || 0).toLocaleString()} already listed). Consider a smaller batch or listing over several days.</div>` : `<div class="src">All ${p.made.toLocaleString()} should sell within a day at a copper under the lowest price (${CONF[p.market.confidence]}).</div>`}` : ""}
     <h4>Buy</h4>
     ${p.buys.map(b => `<div class="row"><span>${b.units.toLocaleString()} × <button class="lnk" data-item="${b.id}">${esc(b.name)}</button>
         <span class="path ${b.source === "vendor" ? "vendor" : "buy"}">${where(b)}</span></span><span>${money(b.cost)}</span></div>
@@ -764,6 +792,43 @@ async function runPlan(id) {
     ${p.buys.some(b => b.warn) ? `<div class="note" style="margin-top:8px">Prices above are median sale prices. Buying it all from what is listed right now would cost about ${money(p.ladder_spend)}, for a profit of ${money(p.ladder_profit)}.</div>` : ""}
     <div class="note" style="margin-top:6px">Profit is after the 5% auction house cut on what you sell. Buying reagents has no cut.</div></div>`;
   box.querySelectorAll("[data-item]").forEach(b => b.onclick = () => openItem(+b.dataset.item));
+}
+
+// "Will it sell?": the market outlook for one item (fah/market.py item_market).
+function marketBlock(d) {
+  const m = d.market;
+  if (!m) return `<h4>Will it sell?</h4><div class="note">No market outlook yet: it builds up as the collector compares snapshots.</div>`;
+  const days = m.hours >= 48 ? `${Math.round(m.hours / 24)} days` : `${Math.round(m.hours)} hours`;
+  let h = `<h4>Will it sell?</h4><div class="mk">${d.at ? `<div class="note">As of now, not the hour picked on the slider.</div>` : ""}
+    <div class="row"><span>Based on</span><span><span class="conf ${m.confidence}">${CONF[m.confidence]}</span> ${Math.round(m.events)} recent buyers, about ${days}</span></div>
+    <div class="row"><span>Sold per day, relists removed</span><span>${m.sold_per_day.toLocaleString()} units · ${m.buyers_per_day.toLocaleString()} buyers</span></div>
+    ${m.relist_share != null ? `<div class="row"><span>Vanished lots that were relists</span><span>${Math.round(m.relist_share * 100)}%</span></div>` : ""}
+    <div class="row"><span>Listed now</span><span>${(m.units || 0).toLocaleString()} units (usually ${m.avg_units.toLocaleString()})${m.flood ? ` <span class="warn">⚠ surge</span>` : ""}</span></div>
+    ${m.days_of_supply != null ? `<div class="row"><span>That supply lasts</span><span>${m.days_of_supply < 1 ? Math.round(m.days_of_supply * 24) + " hours" : m.days_of_supply + " days"} at this rate</span></div>` : ""}
+    <div class="row"><span>New undercutting units</span><span>${m.undercut_per_day.toLocaleString()} a day</span></div>
+    ${m.floor_drops_per_day != null ? `<div class="row"><span>Lowest price drops</span><span>${m.floor_drops_per_day} times a day, ${m.drift_per_hour < 0 ? "−" : "+"}${Math.abs(m.drift_per_hour * 100).toFixed(1)}%/h trend</span></div>` : ""}`;
+  if (m.advice.length) {
+    h += `<table><tr><th>If you list at</th><th>Ahead of you</th><th>One sells in 24h</th><th>Safe to list</th></tr>`
+      + m.advice.map(a => `<tr><td>${money(a.price)}<div class="src">${esc(a.label)}</div></td><td>${a.ahead.toLocaleString()}${a.queue > a.ahead ? ` <span class="note">+${Math.round(a.queue - a.ahead)} new</span>` : ""}</td><td>${P(a.p_one)}</td><td><b>${a.safe_qty.toLocaleString()}</b></td></tr>`).join("")
+      + `</table>${d.crafts.length && m.advice[0].safe_qty ? `<button class="lnk" style="margin:2px 0 4px" data-plan="${m.advice[0].safe_qty}">Plan a batch of ${m.advice[0].safe_qty.toLocaleString()} →</button>` : ""}<div class="src">"Safe to list" is the most you can post so that all of them sell within 24 hours with 80% odds, after the units already listed at or below your price ("ahead of you") and the undercutting units likely to arrive meanwhile ("new"). Relisting lower later is not assumed.</div>`;
+  }
+  if (m.risk && m.risk.risk_profit != null) {
+    h += `<div class="row profit"><span>Risk-adjusted profit each</span><span>${money(m.risk.risk_profit)}</span></div>
+      <div class="src">${P(m.risk.p24)} chance it sells within 24h × ${money(m.risk.price)} (the lowest price after its recent drift), less 5% cut and the reagent cost.</div>`;
+  }
+  const hp = m.profile;
+  if (hp && hp.hours.some(x => x.events_per_hour != null)) {
+    const off = -new Date().getTimezoneOffset() / 60;
+    const loc = Array.from({ length: 24 }, (_, l) => hp.hours[((Math.round(l - off) % 24) + 24) % 24]);
+    const mx = Math.max(...loc.map(x => x.events_per_hour || 0)) || 1;
+    const sorted = loc.map(x => x.events_per_hour || 0).slice().sort((a, b) => b - a), cut = sorted[5];
+    const best = loc.map((x, l) => [x.events_per_hour || 0, l]).sort((a, b) => b[0] - a[0]).slice(0, 3).map(([, l]) => fmtHour(new Date().setHours(l, 0, 0, 0) / 1000));
+    h += `<div class="row" style="margin-top:6px"><span>Buyers are busiest</span><span>${best.join(", ")}</span></div>
+      <div class="bars" role="img" aria-label="Sales by hour of day, your time">${loc.map((x, l) => `<i class="${(x.events_per_hour || 0) >= cut ? "top" : ""}" style="height:${Math.round((x.events_per_hour || 0) / mx * 100)}%" title="${fmtHour(new Date().setHours(l, 0, 0, 0) / 1000)}: ${x.events_per_hour ?? "–"} sales an hour"></i>`).join("")}</div>
+      <div class="bx"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>11 PM</span></div>
+      <div class="src">All items on the house, your time${hp.days < 14 ? `; only ${hp.days} days so far, so this firms up over two weeks` : ""}.</div>`;
+  }
+  return h + `</div>`;
 }
 
 // Reagent list with each one's path; a craftable reagent expands to its own recipe.

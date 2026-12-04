@@ -341,10 +341,11 @@ class WebTests(unittest.TestCase):
         h = item_history(db, 110, 5)
         self.assertEqual([s["q25"] for s in h["snapshots"]], [100, 101, 102])
         self.assertEqual([s["listings"] for s in h["snapshots"]], [2, 2, 2])   # bid-only left out
-        # Both LONG listings vanished within an hour each time: 4 @ low + 4 @ 300 sold.
+        # Both LONG listings vanished within an hour each time, but a new 4-stack at 300
+        # replaced the one at 300: a relist. Only the 4 @ low sold.
         self.assertEqual([(x["start"], x["end"]) for x in h["hours"]], [(1000, 4600), (4600, 8200)])
-        self.assertEqual([x["units_sold"] for x in h["hours"]], [8, 8])
-        self.assertEqual([x["sale_median"] for x in h["hours"]], [200, 200.5])
+        self.assertEqual([x["units_sold"] for x in h["hours"]], [4, 4])
+        self.assertEqual([x["sale_median"] for x in h["hours"]], [100, 101])
         self.assertEqual(item_history(db, 110, 5, hours=1)["start"], 4600)
         none = item_history(db, 110, 12345)
         self.assertEqual([s["q25"] for s in none["snapshots"]], [None, None, None])
@@ -481,10 +482,10 @@ class CraftTests(unittest.TestCase):
         st.save_recipe(2, "Unsold Thing", "Alchemy", "Dyes", 8, 1, {7: 1})
         st.save_item(3371, {"name": "Empty Vial", "purchase_price": 20})
         rows = [  # snapshot 1 at t=0, snapshot 2 at t=3600
-            (110, 0, 1, 9, "9", 1, 12000, "LONG"), (110, 0, 2, 9, "9", 1, 11000, "LONG"),
+            (110, 0, 1, 9, "9", 1, 12000, "LONG"), (110, 0, 2, 9, "9", 1, 13000, "LONG"),
             (110, 0, 3, 7, "7", 5, 5000, "VERY_LONG"), (110, 0, 4, 3371, "3371", 20, 5, "LONG"),
             (110, 0, 5, 8, "8", 1, 900, "LONG"),
-            (110, 3600, 2, 9, "9", 1, 11000, "LONG"), (110, 3600, 3, 7, "7", 3, 5000, "VERY_LONG"),
+            (110, 3600, 2, 9, "9", 1, 13000, "LONG"), (110, 3600, 3, 7, "7", 3, 5000, "VERY_LONG"),
             (110, 3600, 5, 8, "8", 1, 900, "LONG")]
         add_listing_rows(st.db, rows)
         st.db.commit()
@@ -503,7 +504,7 @@ class CraftTests(unittest.TestCase):
 
         from fah.craft import item_detail
         d = item_detail(st.db, 110, 9, 2)
-        self.assertEqual((d["units_sold"], d["listings_now"], d["min_now"]), (1, 1, 11000))
+        self.assertEqual((d["units_sold"], d["listings_now"], d["min_now"]), (1, 1, 13000))
         self.assertEqual(d["crafts"][0]["profit"], 1395)
         lichen = item_detail(st.db, 110, 7, 2)  # not craftable, but a reagent
         self.assertEqual((lichen["crafts"], lichen["units_sold"]), ([], 2))

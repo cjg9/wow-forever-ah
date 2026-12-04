@@ -10,6 +10,7 @@ from .config import Config
 from .stats import ItemStats, estimate_sales, normalize, summarize
 from .store import (Store, latest_snapshot, listings_signature, snapshot_listings, snapshot_times,
                     summary_times)
+from . import market
 
 
 def same_as_previous(prev: dict[int, tuple], listings) -> bool:
@@ -52,11 +53,15 @@ def ingest(store: Store, house_id: int, auctions: list[dict], ts: int,
                 st.est_sold_per_day = sales.get(key, 0.0)
     store.save_snapshot(house_id, ts, stats, listings)
     from .craft import summarize_snapshot
-    cur = {l.auction_id: (l.item_id, l.quantity, l.unit_price, l.time_left) for l in listings}
-    before = ({aid: (iid, qty, unit, tl) for aid, (_key, qty, tl, iid, unit) in prev.items()}
-              if prev_ts and prev_ts < ts else None)
-    pair, q25 = summarize_snapshot(before, cur, (ts - prev_ts) / 3600 if before is not None else 0)
-    store.save_summary(house_id, ts, prev_ts if before is not None else None, pair, q25)
+    cur = {l.auction_id: (l.item_id, l.key, l.quantity, l.unit_price, l.time_left) for l in listings}
+    before = market.from_store_format(prev) if prev_ts and prev_ts < ts else None
+    classified, q25 = summarize_snapshot(before, cur, (ts - prev_ts) / 3600 if before is not None else 0)
+    store.save_summary(house_id, ts, prev_ts if before is not None else None,
+                       market.sales_only(classified) if classified is not None else None, q25)
+    # the same classification feeds the market outlook (fah/market.py): no extra reads
+    if classified is not None and market.update(store.db, house_id, prev_ts, ts, classified):
+        if store.get_meta(f"market_start_{house_id}") is None:
+            store.set_meta(f"market_start_{house_id}", prev_ts)
     store.set_meta(sig_key, f"{ts}:{sig}")
     if archive:
         store.archive_snapshot(house_id, ts, listings, prev_ts, prev)
@@ -76,7 +81,7 @@ def backfill_summaries(store: Store, house_id: int, seconds: float = 60) -> int:
         if t not in cache:
             if len(cache) > 1:  # keep only the snapshot before and this one
                 cache.pop(min(cache))
-            cache[t] = {aid: (iid, qty, unit, tl) for iid, aid, _key, qty, unit, tl
+            cache[t] = {aid: (iid, key, qty, unit, tl) for iid, aid, key, qty, unit, tl
                         in snapshot_listings(store.db, house_id, t)}
         return cache[t]
 
@@ -87,9 +92,29 @@ def backfill_summaries(store: Store, house_id: int, seconds: float = 60) -> int:
         t = times[k]
         prev = load(times[k - 1]) if k else None
         pair, q25 = summarize_snapshot(prev, load(t), (t - times[k - 1]) / 3600 if k else 0)
-        store.save_summary(house_id, t, times[k - 1] if k else None, pair, q25)
+        store.save_summary(house_id, t, times[k - 1] if k else None,
+                           market.sales_only(pair) if pair is not None else None, q25)
         done += 1
     return done
+
+
+def backfill_market(store: Store, house_id: int, log=print) -> int:
+    """Seed the market outlook from the archive, one archived day per call, for the time
+    before live tracking started. Returns pairs added (0 once done)."""
+    if store.get_meta(f"market_backfill_{house_id}") == "done":
+        return 0
+    start = store.get_meta(f"market_start_{house_id}")
+    if start is None:
+        return 0
+    done = int(store.get_meta(f"market_backfill_ts_{house_id}") or 0)
+    pairs, last = market.backfill_day(store.db, house_id, int(start), done)
+    if not last:
+        store.set_meta(f"market_backfill_{house_id}", "done")
+        return 0
+    store.set_meta(f"market_backfill_ts_{house_id}", last)
+    log(f"  market outlook: added {pairs} archived snapshot pair(s) up to "
+        f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(last))} UTC")
+    return pairs
 
 
 def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
@@ -116,6 +141,9 @@ def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
             continue
         log(f"  {cfg.label(hid)}: {len(auctions):,} auctions, {len(stats):,} distinct items")
         done.append(hid)
+    for hid in wanted:
+        if hid in known and store.latest_ts(hid) is not None:
+            backfill_market(store, hid, log)
     dropped = store.prune(cfg.retention_hours)
     if dropped:
         log(f"  dropped {dropped} snapshot(s) older than {cfg.retention_hours:g}h")
