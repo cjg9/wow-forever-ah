@@ -505,6 +505,11 @@ def _one(s: dict, H: float, eff_hours: float) -> dict:
     k = 6.0  # prior worth 6 unit-hours at the item's overall rate
     hazard = [(sp[b] + k * base) / (off[b] + k) for b in range(4)]
     n_eff = s["w_events"]
+    # Much fresh posting is the same stock coming back: lots that expired (short
+    # auctions) or were cancelled and posted again at a new price. Only the posting
+    # beyond those withdrawals adds to the queue in front of a new listing.
+    posted = s["w_posted"]
+    net = max(0.0, posted - s["w_cancelled"] - s["w_expired"]) / posted if posted else 0.0
     o = {
         "item": s["item_id"], "hours": round(eff_hours, 1),
         "sold_per_hour": sold_rate, "sold_per_day": round(sold_rate * 24, 1),
@@ -514,8 +519,8 @@ def _one(s: dict, H: float, eff_hours: float) -> dict:
         if (s["w_relisted"] + s["w_sold"]) else None,
         "cancel_share": round((s["w_relisted"] + s["w_cancelled"]) / gone, 2) if gone else None,
         "posted_per_day": round(s["w_posted"] / H * 24, 1),
-        "undercut_per_day": round(s["w_posted_below"] / H * 24, 1),
-        "undercut_rate": s["w_posted_below"] / H,
+        "undercut_per_day": round(s["w_posted_below"] / H * 24 * net, 1),
+        "undercut_rate": s["w_posted_below"] / H * net,
         "floor_drops_per_day": round(s["w_drops"] / fh * 24, 1) if fh else None,
         "drift_per_hour": (s["w_drift"] / fh) if fh else 0.0,
         "avg_units": round(s["w_units_hours"] / H, 1),
