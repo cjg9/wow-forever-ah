@@ -3,12 +3,15 @@
 The heatmap's sales come from listings that vanished between two snapshots. Two kinds
 of vanishing are not sales, and both are common in undercut wars:
 
-* relists: a lot is cancelled and posted again at the same or a lower price. Seen as a
-  vanished lot plus a new lot of the same item variant and stack size, priced at or
-  below it, in the same snapshot pair.
 * passed over: buyers take the cheapest lots first, so a lot that vanished while an
   identical cheaper lot (same item variant, same stack size) stayed listed was
   cancelled, not bought.
+* relists: a passed-over lot (or a whole group that vanished) with a new identical lot
+  at or below its price in the same snapshot pair was cancelled and posted again. The
+  new lot then isn't counted as fresh supply.
+
+A vanished lot at the bottom of its group, while the group is still listed, counts as
+sold even when a cheaper lot appeared: that is usually a competitor's undercut.
 
 `classify` sorts every lot of a snapshot pair into sold / relisted / cancelled /
 expired / newly posted, per item, and measures where each lot sat relative to the
@@ -210,26 +213,41 @@ def classify(prev: dict[int, tuple], cur: dict[int, tuple], gap_hours: float) ->
             d["sold"] += n
             d["events"] += 1
             d["sold_pos"][b] += n
-    # match relists dearest first, each to the dearest new lot at or under its price
+    # Buyers take the cheapest identical lot first. So a vanished lot with a cheaper
+    # identical lot still listed was cancelled ("passed over"); a vanished lot at the
+    # bottom of its group is a sale. Relists are looked for among the passed-over lots,
+    # and among groups that vanished entirely (a seller reposting all their stock);
+    # never among bottom lots while their group is still listed, where a new cheaper
+    # lot is far more often a competitor's undercut than the same seller's repost.
+    survivors = {k for k in cheapest_survivor}
     for lots in new_lots.values():
         lots.sort()
-    matched: dict[tuple, int] = {}
-    for unit, aid, iid, key, qty, tl, b in sorted(vanished, reverse=True):
-        d = out[iid]
-        k = (iid, key, qty)
-        lots = new_lots.get(k)
+
+    def try_relist(iid, key, qty, unit) -> bool:
+        lots = new_lots.get((iid, key, qty))
         if lots:
             j = _dearest_at_most(lots, unit)
             if j is not None and lots[j] >= unit * RELIST_FLOOR:
                 lots.pop(j)
-                matched[k] = matched.get(k, 0) + 1
-                d["relisted"] += qty
-                continue
+                return True
+        return False
+
+    passed = [v for v in vanished if (v[2], v[3], v[4]) in survivors and cheapest_survivor[(v[2], v[3], v[4])] < v[0]]
+    passed_ids = {v[1] for v in passed}
+    rest = [v for v in vanished if v[1] not in passed_ids]
+    for unit, aid, iid, key, qty, tl, b in sorted(passed, reverse=True):
+        d = out[iid]
+        if try_relist(iid, key, qty, unit):
+            d["relisted"] += qty
+        else:
+            d["cancelled"] += qty
+    for unit, aid, iid, key, qty, tl, b in sorted(rest, reverse=True):
+        d = out[iid]
+        if (iid, key, qty) not in survivors and try_relist(iid, key, qty, unit):
+            d["relisted"] += qty
+            continue
         if MIN_HOURS_LEFT.get(tl, 0.0) < gap_hours:
             d["expired"] += qty
-            continue
-        if k in cheapest_survivor and cheapest_survivor[k] < unit:
-            d["cancelled"] += qty
             continue
         d["sales"][unit] = d["sales"].get(unit, 0) + qty
         d["sold"] += qty

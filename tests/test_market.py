@@ -89,5 +89,22 @@ class StateTests(unittest.TestCase):
         self.assertEqual(market.outlook(self.store.db, 110, [7])[7]["events_total"], 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class UndercutTests(unittest.TestCase):
+    def test_bottom_lot_bought_while_competitor_undercuts(self):
+        # The cheapest lot sold, and someone else posted one a copper lower: a sale,
+        # not a relist, because the group is still listed.
+        prev = {1: lot(7, 100), 2: lot(7, 110)}
+        cur = {2: lot(7, 110), 9: lot(7, 99)}
+        d = market.classify(prev, cur, 1.0)[7]
+        self.assertEqual((d["sold"], d["relisted"], d["posted"], d["posted_below"]), (1, 0, 1, 1))
+
+    def test_whole_tier_relisted_under_a_cheaper_one(self):
+        # Devilsaur-style: a tier vanished while a cheaper tier stayed, and as many new
+        # lots appeared below it.
+        prev = {i: lot(7, 417595) for i in range(1, 6)}
+        prev.update({10: lot(7, 417593), 11: lot(7, 417593)})
+        cur = {10: lot(7, 417593), 11: lot(7, 417593)}
+        cur.update({20 + i: lot(7, 417397) for i in range(5)})
+        d = market.classify(prev, cur, 1.0)[7]
+        self.assertEqual((d["sold"], d["relisted"], d["cancelled"], d["posted"]), (0, 5, 0, 0))
