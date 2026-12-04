@@ -132,6 +132,8 @@ def collect_once(db_path: str, house: int, min_gap: int = 300, client=None) -> d
     from .pipeline import fetch
     cfg = load_config()
     cfg.db_path = db_path
+    if not os.environ.get("FAH_PRICES_HOURS"):
+        cfg.prices_hours = 2  # hosted: the 500 MB database only needs the newest price rows
     start = time.time()
     store = Store(db_path)
     try:

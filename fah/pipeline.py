@@ -144,7 +144,7 @@ def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
     for hid in wanted:
         if hid in known and store.latest_ts(hid) is not None:
             backfill_market(store, hid, log)
-    dropped = store.prune(cfg.retention_hours)
+    dropped = store.prune(cfg.retention_hours, prices_hours=cfg.prices_hours)
     if dropped:
         log(f"  dropped {dropped} snapshot(s) older than {cfg.retention_hours:g}h")
     for hid in wanted:

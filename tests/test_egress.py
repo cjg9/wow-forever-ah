@@ -100,6 +100,17 @@ class EgressTests(unittest.TestCase):
         with mock.patch("fah.craft.snapshot_listings", side_effect=AssertionError("blob read")):
             self.assertEqual(views(self.store.db), slow)
 
+    def test_prices_kept_shorter_than_listings(self):
+        for ts, snap in snapshots():
+            ingest(self.store, 110, snap, ts)
+        last = T0 + 4 * 3600
+        self.store.prune(24, now=last, prices_hours=2)
+        price_ts = [r[0] for r in self.store.db.execute("SELECT DISTINCT ts FROM prices ORDER BY 1")]
+        self.assertEqual(price_ts, [last - 7200, last - 3600, last])
+        self.assertEqual(len(summary_times(self.store.db, 110)), 5)  # listings untouched
+        self.store.prune(24, now=last + 10 * 3600, prices_hours=2)  # newest always kept
+        self.assertEqual([r[0] for r in self.store.db.execute("SELECT DISTINCT ts FROM prices")], [last])
+
     def test_hosted_api_responses_are_cdn_cacheable(self):
         import threading
         import urllib.request
