@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import sqlite3
 import time
@@ -39,6 +41,14 @@ CREATE INDEX IF NOT EXISTS auction_items_item ON auction_items(item_id, house_id
 -- by default) for later analysis; the app itself never reads it. See archive_snapshot.
 CREATE TABLE IF NOT EXISTS archive (
     house_id INTEGER, ts INTEGER, base_ts INTEGER, kind TEXT, auctions INTEGER, data BLOB,
+    PRIMARY KEY (house_id, ts)
+);
+-- Small per-snapshot results worked out by the collector while the snapshot and the
+-- one before it are in memory, so the web app never has to read listing blobs for them:
+-- sales = inferred sales since prev_ts {item_id: {unit_price: units}} (NULL for the
+-- first snapshot), q25 = {item_id: q25 of listed unit prices}. See pack_summary.
+CREATE TABLE IF NOT EXISTS snapshot_summary (
+    house_id INTEGER, ts INTEGER, prev_ts INTEGER, sales BLOB, q25 BLOB,
     PRIMARY KEY (house_id, ts)
 );
 -- Small key/value settings, e.g. when the hosted collector last ran.
@@ -84,6 +94,13 @@ CREATE TABLE IF NOT EXISTS archive (
     PRIMARY KEY (house_id, ts)
 );
 ALTER TABLE archive ALTER COLUMN data SET STORAGE EXTERNAL
+"""
+
+SCHEMA_PG_SUMMARY = """
+CREATE TABLE IF NOT EXISTS snapshot_summary (
+    house_id INTEGER, ts BIGINT, prev_ts BIGINT, sales BYTEA, q25 BYTEA,
+    PRIMARY KEY (house_id, ts)
+)
 """
 
 # --- listing blobs -------------------------------------------------------------------
@@ -133,6 +150,8 @@ class Store:
                 self.db.executescript(SCHEMA_PG)
             if self.db.execute("SELECT to_regclass('archive')").fetchone()[0] is None:
                 self.db.executescript(SCHEMA_PG_ARCHIVE)
+            if self.db.execute("SELECT to_regclass('snapshot_summary')").fetchone()[0] is None:
+                self.db.executescript(SCHEMA_PG_SUMMARY)
             self.db.commit()
             return
         new = path == ":memory:" or not Path(path).exists() or Path(path).stat().st_size == 0
@@ -219,6 +238,7 @@ class Store:
                 (house, limit)).fetchone()[0]
             self.db.execute("DELETE FROM auction_items WHERE house_id=? AND ts<?", (house, limit))
             self.db.execute("DELETE FROM prices WHERE house_id=? AND ts<?", (house, limit))
+            self.db.execute("DELETE FROM snapshot_summary WHERE house_id=? AND ts<?", (house, limit))
         self.db.commit()
         if dropped and not self.pg:
             self.db.execute("PRAGMA incremental_vacuum")
@@ -241,6 +261,14 @@ class Store:
             "INSERT OR REPLACE INTO auction_items VALUES (?,?,?,?,?,?)",
             [(house_id, ts, iid, len(rows), sum(r[2] for r in rows), pack_listings(rows))
              for iid, rows in by_item.items()])
+        self.db.commit()
+
+    def save_summary(self, house_id: int, ts: int, prev_ts: int | None,
+                     sales: dict | None, q25: dict) -> None:
+        """Store a snapshot's precomputed sales (since prev_ts) and listing q25s."""
+        self.db.execute("INSERT OR REPLACE INTO snapshot_summary VALUES (?,?,?,?,?)",
+                        (house_id, ts, prev_ts, None if sales is None else pack_summary(sales),
+                         pack_summary(q25)))
         self.db.commit()
 
     def archive_snapshot(self, house_id: int, ts: int, listings: list[Listing],
@@ -466,11 +494,25 @@ def latest_snapshot(db: sqlite3.Connection, house_id: int) -> int | None:
     return db.execute("SELECT MAX(ts) FROM auction_items WHERE house_id=?", (house_id,)).fetchone()[0]
 
 
+def _blob(db, col: str) -> str:
+    """Select expression for a blob column. pg8000 receives bytea as hex text, twice the
+    stored size on the wire (and Supabase bills that egress); base64 is 1.33x."""
+    return f"encode({col}, 'base64')" if getattr(db, "is_pg", False) else col
+
+
+def _bytes(v) -> bytes | None:
+    """A blob read with _blob() back to bytes (base64 text on Postgres)."""
+    if v is None or isinstance(v, (bytes, bytearray, memoryview)):
+        return v
+    return base64.b64decode(v)  # skips the newlines Postgres puts every 76 characters
+
+
 def snapshot_listings(db: sqlite3.Connection, house_id: int, ts: int):
     """Yield (item_id, auction_id, item_key, quantity, unit_price, time_left) for one snapshot."""
     for iid, blob in db.execute(
-            "SELECT item_id, data FROM auction_items WHERE house_id=? AND ts=?", (house_id, ts)):
-        for aid, key, qty, unit, tl in _unpack(blob):
+            f"SELECT item_id, {_blob(db, 'data')} FROM auction_items WHERE house_id=? AND ts=?",
+            (house_id, ts)):
+        for aid, key, qty, unit, tl in _unpack(_bytes(blob)):
             yield iid, aid, key, qty, unit, tl
 
 
@@ -484,9 +526,9 @@ def item_counts(db: sqlite3.Connection, house_id: int, ts: int) -> dict[int, tup
 def item_listings(db: sqlite3.Connection, house_id: int, item_id: int, start: int, end: int):
     """Yield (ts, unit_price, quantity) for every listing of one item between two times."""
     for ts, blob in db.execute(
-            "SELECT ts, data FROM auction_items WHERE item_id=? AND house_id=? AND ts BETWEEN ? AND ?",
-            (item_id, house_id, start, end)):
-        for _aid, _key, qty, unit, _tl in _unpack(blob):
+            f"SELECT ts, {_blob(db, 'data')} FROM auction_items WHERE item_id=? AND house_id=? "
+            "AND ts BETWEEN ? AND ?", (item_id, house_id, start, end)):
+        for _aid, _key, qty, unit, _tl in _unpack(_bytes(blob)):
             yield ts, unit, qty
 
 
@@ -494,10 +536,61 @@ def item_auctions(db: sqlite3.Connection, house_id: int, item_id: int, start: in
     """Yield (ts, auction_id, quantity, unit_price, time_left) for one item's listings
     between two times (what sale inference needs, without unpacking whole snapshots)."""
     for ts, blob in db.execute(
-            "SELECT ts, data FROM auction_items WHERE item_id=? AND house_id=? AND ts BETWEEN ? AND ?",
-            (item_id, house_id, start, end)):
-        for aid, _key, qty, unit, tl in _unpack(blob):
+            f"SELECT ts, {_blob(db, 'data')} FROM auction_items WHERE item_id=? AND house_id=? "
+            "AND ts BETWEEN ? AND ?", (item_id, house_id, start, end)):
+        for aid, _key, qty, unit, tl in _unpack(_bytes(blob)):
             yield ts, aid, qty, unit, tl
+
+
+# --- snapshot summaries -----------------------------------------------------------------
+def pack_summary(obj: dict) -> bytes:
+    """zlib(JSON) of {item_id: value}; values are numbers or {unit_price: units}."""
+    return zlib.compress(json.dumps(obj, separators=(",", ":")).encode(), 9)
+
+
+def unpack_summary(blob) -> dict:
+    out = {}
+    for k, v in json.loads(zlib.decompress(_bytes(blob))).items():
+        out[int(k)] = {int(p): n for p, n in v.items()} if isinstance(v, dict) else v
+    return out
+
+
+def summary_times(db: sqlite3.Connection, house_id: int) -> set[int]:
+    """Snapshots that already have a summary row."""
+    try:
+        return {r[0] for r in db.execute("SELECT ts FROM snapshot_summary WHERE house_id=?", (house_id,))}
+    except sqlite3.OperationalError:  # older database opened read-only, before the table existed
+        return set()
+
+
+def summary_sales(db: sqlite3.Connection, house_id: int, ts: int) -> tuple[int | None, dict] | None:
+    """(prev_ts, sales) stored for a snapshot, or None when there is none."""
+    try:
+        row = db.execute(f"SELECT prev_ts, {_blob(db, 'sales')} FROM snapshot_summary "
+                         "WHERE house_id=? AND ts=?", (house_id, ts)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None or row[1] is None:
+        return None
+    return row[0], unpack_summary(row[1])
+
+
+def summary_q25(db: sqlite3.Connection, house_id: int, ts: int) -> dict | None:
+    try:
+        row = db.execute(f"SELECT {_blob(db, 'q25')} FROM snapshot_summary WHERE house_id=? AND ts=?",
+                         (house_id, ts)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return unpack_summary(row[0]) if row and row[0] is not None else None
+
+
+def listings_signature(listings) -> str:
+    """Fingerprint of a snapshot (auction id, quantity, unit price of every listing): the
+    collector compares it with the stored one instead of reading the last snapshot back."""
+    h = hashlib.sha1()
+    for aid, qty, unit in sorted((l.auction_id, l.quantity, l.unit_price) for l in listings):
+        h.update(f"{aid},{qty},{unit};".encode())
+    return h.hexdigest()
 
 
 def add_listing_rows(db: sqlite3.Connection, rows) -> int:

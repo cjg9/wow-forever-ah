@@ -15,7 +15,10 @@ import math
 import sqlite3
 import threading
 
-from .store import item_auctions, item_listings, load_recipes, snapshot_listings, snapshot_times
+import time
+
+from .store import (item_auctions, item_listings, load_recipes, snapshot_listings, snapshot_times,
+                    summary_q25, summary_sales)
 
 MIN_HOURS_LEFT = {"SHORT": 0.0, "MEDIUM": 0.5, "LONG": 2.0, "VERY_LONG": 12.0}
 
@@ -103,17 +106,34 @@ def _snapshot(db, house: int, ts: int) -> dict[int, tuple]:
 
 
 def pair_sales(db, house: int, t0: int, t1: int) -> dict[int, dict[int, int]]:
-    """Sales between two snapshots, cached (old snapshots never change)."""
+    """Sales between two snapshots, cached (old snapshots never change).
+
+    Read from the collector's snapshot_summary row when there is one (a few KB);
+    otherwise worked out from both snapshots' listings (megabytes)."""
     key = ("sales", house, t0, t1)
     with _lock:
         if key in _cache:
             return _cache[key]
-    prev = _snapshot(db, house, t0)
-    cur = {aid: v[1] for aid, v in _snapshot(db, house, t1).items()}
-    result = sales_between(prev, cur, (t1 - t0) / 3600)
+    stored = summary_sales(db, house, t1)
+    if stored is not None and stored[0] == t0:
+        result = stored[1]
+    else:
+        prev = _snapshot(db, house, t0)
+        cur = {aid: v[1] for aid, v in _snapshot(db, house, t1).items()}
+        result = sales_between(prev, cur, (t1 - t0) / 3600)
     with _lock:
         _cache[key] = result
     return result
+
+
+def q25_of(rows) -> dict[int, float]:
+    """q25 of listed unit prices per item, from (item_id, quantity, unit_price) rows."""
+    groups: dict[int, dict[int, int]] = {}
+    for iid, qty, unit in rows:
+        if unit and unit > 0:
+            g = groups.setdefault(iid, {})
+            g[unit] = g.get(unit, 0) + (qty or 1)
+    return {iid: lower_half_median(g) for iid, g in groups.items()}
 
 
 def listing_q25(db, house: int, ts: int) -> dict[int, float]:
@@ -122,15 +142,42 @@ def listing_q25(db, house: int, ts: int) -> dict[int, float]:
     with _lock:
         if key in _cache:
             return _cache[key]
-    groups: dict[int, dict[int, int]] = {}
-    for iid, _aid, _key, qty, unit, _tl in snapshot_listings(db, house, ts):
-        if unit and unit > 0:
-            g = groups.setdefault(iid, {})
-            g[unit] = g.get(unit, 0) + (qty or 1)
-    result = {iid: lower_half_median(g) for iid, g in groups.items()}
+    result = summary_q25(db, house, ts)
+    if result is None:
+        result = q25_of((iid, qty, unit) for iid, _aid, _key, qty, unit, _tl
+                        in snapshot_listings(db, house, ts))
     with _lock:
         _cache[key] = result
     return result
+
+
+def summarize_snapshot(prev: dict[int, tuple] | None, cur: dict[int, tuple],
+                       gap_hours: float) -> tuple[dict | None, dict]:
+    """(sales since the previous snapshot, q25 per item) for a snapshot_summary row.
+
+    prev and cur: auction_id -> (item_id, quantity, unit_price, time_left)."""
+    sales = (sales_between(prev, {aid: v[1] for aid, v in cur.items()}, gap_hours)
+             if prev is not None else None)
+    return sales, q25_of((iid, qty, unit) for iid, qty, unit, _tl in cur.values())
+
+
+_STATIC_TTL = 600  # seconds: item names and recipes barely change between collects
+_static: dict = {}
+
+
+def _names_recipes(db) -> tuple[dict[int, str], list[dict]]:
+    """Item names and recipes. On Postgres they're kept in memory for _STATIC_TTL, since
+    a warm hosted instance would otherwise re-download ~0.5 MB of them per request."""
+    pg = getattr(db, "is_pg", False)
+    hit = _static.get(id(db)) if pg else None
+    if hit and time.time() - hit[0] < _STATIC_TTL:
+        return hit[1], hit[2]
+    names = {i: n for i, n in db.execute("SELECT item_id, name FROM items WHERE name IS NOT NULL")}
+    recipes = load_recipes(db)
+    if pg:
+        _static.clear()
+        _static[id(db)] = (time.time(), names, recipes)
+    return names, recipes
 
 
 def vendor_prices(db, extra: dict[int, int] | None = None) -> dict[int, int]:
@@ -228,12 +275,12 @@ class Pricer:
 
     def __init__(self, db, house: int, end: int, sales: dict[int, dict[int, int]],
                  extra_vendor: dict[int, int] | None = None, recipes: list[dict] | None = None):
-        self.names = {i: n for i, n in db.execute("SELECT item_id, name FROM items WHERE name IS NOT NULL")}
+        self.names, cached_recipes = _names_recipes(db)
         self.vendor = vendor_prices(db, extra_vendor)
         self.listed = listing_q25(db, house, end)
         self.sales = sales
         self.medians = {iid: weighted_median(d) for iid, d in sales.items()}
-        self.recipes = load_recipes(db) if recipes is None else recipes
+        self.recipes = cached_recipes if recipes is None else recipes
         self.by_product: dict[int, list[dict]] = {}
         for r in self.recipes:
             self.by_product.setdefault(r["product"], []).append(r)
@@ -344,7 +391,7 @@ def heatmap(db: sqlite3.Connection, house: int, hours: float | None = 2,
 
     With `at`, the window is the single snapshot pair ending at `at` (hourly view)."""
     times = snapshot_times(db, house)
-    recipes = load_recipes(db)
+    recipes = _names_recipes(db)[1]
     pairs = window(times, hours, at)
     out = {"house": house, "hours": hours, "at": at, "recipes": len(recipes), "snapshots": len(times),
            "start": pairs[0][0] if pairs else None, "end": pairs[-1][1] if pairs else None,

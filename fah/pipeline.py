@@ -10,7 +10,8 @@ from .config import Config
 from .opportunities import (Opportunity, find_crafts, find_cross_house, find_flips,
                             find_vendor_flips, load_recipes, rank)
 from .stats import ItemStats, estimate_sales, normalize, summarize
-from .store import Store
+from .store import (Store, latest_snapshot, listings_signature, snapshot_listings, snapshot_times,
+                    summary_times)
 
 KINDS = ("flip", "vendor", "cross-house", "craft")
 
@@ -31,10 +32,21 @@ def ingest(store: Store, house_id: int, auctions: list[dict], ts: int,
     """Summarize one house snapshot, estimate sales against the previous one, and save it.
 
     Returns None without saving when the data is identical to the last snapshot.
-    With archive, the snapshot also goes into the long-term archive."""
+    With archive, the snapshot also goes into the long-term archive.
+
+    Unchanged data (most rounds: Blizzard refreshes about hourly) is recognised from a
+    fingerprint kept in `meta`, so it costs no read of the stored snapshot. A changed
+    snapshot reads the previous one once, and stores its sales and listing q25s in
+    snapshot_summary so the web app never has to read listing blobs for them."""
     listings = normalize(auctions)
+    sig = listings_signature(listings)
+    sig_key = f"listings_sig:{house_id}"
+    last_ts = latest_snapshot(store.db, house_id)
+    if skip_unchanged and last_ts and store.get_meta(sig_key) == f"{last_ts}:{sig}":
+        return None
     prev_ts, prev = store.previous_snapshot(house_id)
     if skip_unchanged and prev_ts and same_as_previous(prev, listings):
+        store.set_meta(sig_key, f"{prev_ts}:{sig}")  # next time, no read needed
         return None
     stats = summarize(listings)
     if prev_ts and prev_ts < ts:
@@ -43,9 +55,45 @@ def ingest(store: Store, house_id: int, auctions: list[dict], ts: int,
             for key, st in stats.items():
                 st.est_sold_per_day = sales.get(key, 0.0)
     store.save_snapshot(house_id, ts, stats, listings)
+    from .craft import summarize_snapshot
+    cur = {l.auction_id: (l.item_id, l.quantity, l.unit_price, l.time_left) for l in listings}
+    before = ({aid: (iid, qty, unit, tl) for aid, (_key, qty, tl, iid, unit) in prev.items()}
+              if prev_ts and prev_ts < ts else None)
+    pair, q25 = summarize_snapshot(before, cur, (ts - prev_ts) / 3600 if before is not None else 0)
+    store.save_summary(house_id, ts, prev_ts if before is not None else None, pair, q25)
+    store.set_meta(sig_key, f"{ts}:{sig}")
     if archive:
         store.archive_snapshot(house_id, ts, listings, prev_ts, prev)
     return stats
+
+
+def backfill_summaries(store: Store, house_id: int, seconds: float = 60) -> int:
+    """Add snapshot_summary rows for stored snapshots that have none (those saved before
+    the table existed). Reads each snapshot once; a one-off cost. Returns rows added."""
+    from .craft import summarize_snapshot
+    times = snapshot_times(store.db, house_id)
+    todo = [k for k, t in enumerate(times) if t not in summary_times(store.db, house_id)]
+    deadline = time.time() + seconds
+    cache: dict[int, dict] = {}
+
+    def load(t: int) -> dict:
+        if t not in cache:
+            if len(cache) > 1:  # keep only the snapshot before and this one
+                cache.pop(min(cache))
+            cache[t] = {aid: (iid, qty, unit, tl) for iid, aid, _key, qty, unit, tl
+                        in snapshot_listings(store.db, house_id, t)}
+        return cache[t]
+
+    done = 0
+    for k in todo:
+        if time.time() > deadline:
+            break
+        t = times[k]
+        prev = load(times[k - 1]) if k else None
+        pair, q25 = summarize_snapshot(prev, load(t), (t - times[k - 1]) / 3600 if k else 0)
+        store.save_summary(house_id, t, times[k - 1] if k else None, pair, q25)
+        done += 1
+    return done
 
 
 def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
@@ -67,7 +115,7 @@ def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
             continue
         stats = ingest(store, hid, auctions, ts, archive=cfg.archive_days > 0)
         if stats is None:
-            prev_ts, _ = store.previous_snapshot(hid)
+            prev_ts = latest_snapshot(store.db, hid)
             log(f"  {cfg.label(hid)}: unchanged since {time.strftime('%H:%M', time.localtime(prev_ts))}, not saved")
             continue
         log(f"  {cfg.label(hid)}: {len(auctions):,} auctions, {len(stats):,} distinct items")
@@ -75,6 +123,11 @@ def fetch(client, store: Store, cfg: Config, houses: list[int] | None = None,
     dropped = store.prune(cfg.retention_hours)
     if dropped:
         log(f"  dropped {dropped} snapshot(s) older than {cfg.retention_hours:g}h")
+    for hid in wanted:
+        if hid in known and store.latest_ts(hid) is not None:
+            filled = backfill_summaries(store, hid)
+            if filled:
+                log(f"  {cfg.label(hid)}: summarized {filled} older snapshot(s)")
     archived = store.prune_archive(cfg.archive_days)
     if archived:
         log(f"  dropped {archived} archived snapshot(s) older than {cfg.archive_days:g} days")
@@ -95,12 +148,15 @@ def lookup_items(client, store: Store, houses: list[int], limit: int, log=print,
     the requests run in parallel threads; results are still saved on this thread."""
     if not limit:
         return 0
+    # Only the items not looked up yet come back from the database, busiest first.
     seen: dict[int, int] = {}
     for hid in houses:
-        for row in store.latest(hid).values():
-            seen[row["item_id"]] = seen.get(row["item_id"], 0) + row["quantity"]
-    known = {r[0] for r in store.db.execute("SELECT item_id FROM items")}
-    todo = [i for i in sorted(seen, key=seen.get, reverse=True) if i not in known]
+        ts = store.latest_ts(hid)
+        for item_id, qty in store.db.execute(
+                "SELECT p.item_id, SUM(p.quantity) FROM prices p LEFT JOIN items i ON i.item_id = p.item_id "
+                "WHERE p.house_id=? AND p.ts=? AND i.item_id IS NULL GROUP BY p.item_id", (hid, ts)):
+            seen[item_id] = seen.get(item_id, 0) + (qty or 0)
+    todo = sorted(seen, key=seen.get, reverse=True)
     total = len(todo)
     if not todo:
         return 0

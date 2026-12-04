@@ -26,6 +26,7 @@ TABLES = {
     "recipes": (("recipe_id",), ("recipe_id", "name", "profession", "category", "product", "yield",
                                  "reagents", "fetched")),
     "meta": (("key",), ("key", "value")),
+    "snapshot_summary": (("house_id", "ts"), ("house_id", "ts", "prev_ts", "sales", "q25")),
     "archive": (("house_id", "ts"), ("house_id", "ts", "base_ts", "kind", "auctions", "data")),
 }
 

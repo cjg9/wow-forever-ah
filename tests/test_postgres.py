@@ -26,7 +26,7 @@ def auction(aid, item, unit, qty=1, tl="VERY_LONG"):
 class PostgresTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(URL)
-        for t in ("prices", "auction_items", "items", "recipes", "meta", "archive"):
+        for t in ("prices", "auction_items", "items", "recipes", "meta", "archive", "snapshot_summary"):
             self.store.db.execute(f"DELETE FROM {t}")
         self.store.db.commit()
 
