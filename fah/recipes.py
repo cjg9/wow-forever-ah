@@ -1,6 +1,6 @@
 """Import every profession recipe from Blizzard's static API into the database.
 
-    python -m fah recipes --all
+    python -m fah recipes
 
 Walks /data/wow/profession/index -> /profession/{id} -> /profession/{id}/skill-tier/{tier}
 -> /recipe/{id}. Recipes without a crafted item (enchants on gear, for example) are

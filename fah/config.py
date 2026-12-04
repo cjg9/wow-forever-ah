@@ -35,39 +35,12 @@ class Config:
     archive_days: float = 7
     # Minutes between collection rounds (collect, and serve's built-in collector).
     collect_minutes: int = 60
-    recipes_path: str = "recipes.json"
-
-    # Economics. Forever's exact AH cut is not published; these are Classic-era defaults.
-    faction_cut: float = 0.05
-    neutral_cut: float = 0.15
-    deposit_rate: float = 0.15  # share of vendor sell price lost per unsold 24h listing
-    sell_through_floor: float = 0.0  # ignore items with lower estimated daily sales
-
-    # Opportunity thresholds.
-    min_profit_copper: int = 5000  # 50 silver
-    min_margin: float = 0.15
-    max_spend_copper: int = 0  # 0 = unlimited
-    history_days: int = 14
-    # Cross-house sanity checks.
-    # A sell price more than this many times the item's median price in the other
-    # houses is treated as a troll or placeholder listing (seen live: 9,999,999g).
-    cross_house_max_ratio: float = 3.0
-    # Alliance and Horde characters can't trade or mail each other, so by default
-    # cross-house routes must start or end on a Blackwater (neutral) house.
-    allow_alliance_horde: bool = False
 
     house_names: dict[int, tuple[str, str]] = field(default_factory=lambda: dict(DEFAULT_HOUSES))
-
-    def cut_for(self, house_id: int) -> float:
-        faction, _ = self.house_names.get(house_id, ("?", "?"))
-        return self.neutral_cut if faction == "Blackwater" else self.faction_cut
 
     def label(self, house_id: int) -> str:
         faction, ruleset = self.house_names.get(house_id, ("House", str(house_id)))
         return f"{faction} {ruleset} ({house_id})"
-
-    def ruleset_of(self, house_id: int) -> str:
-        return self.house_names.get(house_id, ("?", "?"))[1]
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
