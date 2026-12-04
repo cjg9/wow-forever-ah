@@ -1,7 +1,7 @@
 [project]
 name = "forever-ah"
 version = "0.1.0"
-description = "Find gold-making opportunities on the WoW: Forever auction houses"
+description = "Crafting profit heatmap for the WoW: Forever auction house"
 requires-python = ">=3.11"
 dependencies = ["pg8000>=1.31,<2"]  # only imported for a Postgres DATABASE_URL
 
@@ -16,4 +16,4 @@ build-backend = "setuptools.build_meta"
 packages = ["fah"]
 
 [tool.setuptools.package-data]
-fah = ["heatmap.html", "web.html"]
+fah = ["heatmap.html"]

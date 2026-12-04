@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS snapshot_summary (
 );
 -- Small key/value settings, e.g. when the hosted collector last ran.
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
--- Every profession recipe from Blizzard's static API (python -m fah recipes --all).
+-- Every profession recipe from Blizzard's static API (python -m fah recipes).
 -- reagents is JSON {item_id: quantity}; yield is the average number of items made.
 CREATE TABLE IF NOT EXISTS recipes (
     recipe_id INTEGER PRIMARY KEY, name TEXT, profession TEXT, category TEXT,
@@ -320,12 +320,6 @@ class Store:
         return ts, {aid: (key, qty, tl, iid, unit)
                     for iid, aid, key, qty, unit, tl in snapshot_listings(self.db, house_id, ts)}
 
-    def latest_listings(self, house_id: int) -> tuple[int, list[Listing]]:
-        """Rebuild the most recent snapshot's listings, so analysis can run offline."""
-        ts, raw = self.previous_snapshot(house_id)
-        return ts, [Listing(aid, key, item_id, qty, unit, tl)
-                    for aid, (key, qty, tl, item_id, unit) in raw.items()]
-
     def houses(self) -> list[int]:
         return [r[0] for r in self.db.execute(
             "SELECT house_id FROM auction_items UNION SELECT house_id FROM prices ORDER BY 1")]
@@ -342,31 +336,6 @@ class Store:
         cols = [c[0] for c in cur.description]
         return {r[2]: dict(zip(cols, r)) for r in cur}
 
-    def history(self, house_id: int, days: int, now: int | None = None) -> dict[str, dict]:
-        """Per item: median of past market values and mean estimated daily sales."""
-        since = (now or int(time.time())) - days * 86400
-        rows = self.db.execute(
-            "SELECT item_key, market, est_sold_per_day, quantity FROM prices "
-            "WHERE house_id=? AND ts>=? AND market>0", (house_id, since))
-        acc: dict[str, dict] = {}
-        for key, market, sold, qty in rows:
-            a = acc.setdefault(key, {"markets": [], "sold": [], "qty": []})
-            a["markets"].append(market)
-            a["qty"].append(qty)
-            if sold is not None:
-                a["sold"].append(sold)
-        out = {}
-        for key, a in acc.items():
-            m = sorted(a["markets"])
-            out[key] = {
-                "hist_market": m[len(m) // 2],
-                "samples": len(m),
-                "sold_per_day": (sum(a["sold"]) / len(a["sold"])) if a["sold"] else None,
-                "avg_qty": sum(a["qty"]) / len(a["qty"]),
-            }
-        return out
-
-    # --- item metadata ------------------------------------------------------------
     def item(self, item_id: int) -> dict | None:
         cur = self.db.execute("SELECT * FROM items WHERE item_id=?", (item_id,))
         row = cur.fetchone()
