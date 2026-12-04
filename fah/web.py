@@ -102,6 +102,10 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
     """Request handler class. collect_endpoint adds /api/collect (hosted: an hourly
     scheduler calls it to fetch a new snapshot; see fah/service.collect_once)."""
     local = threading.local()
+    # Hosted: let Vercel's CDN answer repeat requests for 5 minutes (then serve the old
+    # copy while refreshing it), so most page views never reach the database. The data
+    # changes about once an hour.
+    shared_cache = "public, max-age=0, s-maxage=300, stale-while-revalidate=600" if collect_endpoint else None
 
     def db():
         if getattr(local, "db", None) is None:
@@ -117,7 +121,7 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
                 pass
 
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, code: int, body: bytes, ctype: str) -> None:
+        def _send(self, code: int, body: bytes, ctype: str, cache: bool = False) -> None:
             self.send_response(code)
             if len(body) > 1024 and "gzip" in self.headers.get("Accept-Encoding", ""):
                 body = gzip.compress(body, 6)
@@ -125,12 +129,13 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
                 self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", shared_cache if cache and code == 200 and shared_cache
+                             else "no-store")
             self.end_headers()
             self.wfile.write(body)
 
-        def _json(self, obj, code: int = 200) -> None:
-            self._send(code, json.dumps(obj).encode(), "application/json")
+        def _json(self, obj, code: int = 200, cache: bool = False) -> None:
+            self._send(code, json.dumps(obj).encode(), "application/json", cache)
 
         def do_GET(self) -> None:  # noqa: N802 (http.server naming)
             url = urlparse(self.path)
@@ -141,7 +146,7 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
                     self._send(200, (HERE / PAGES[url.path]).read_bytes(), "text/html; charset=utf-8")
                 elif url.path == "/api/heatmap":
                     from .craft import heatmap
-                    self._json(heatmap(db(), h, _hours(q), load_vendor_overrides(db_path), _at(q)))
+                    self._json(heatmap(db(), h, _hours(q), load_vendor_overrides(db_path), _at(q)), cache=True)
                 elif url.path == "/api/plan":
                     from .craft import plan
                     if not q.get("item", "").isdigit():
@@ -151,24 +156,24 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
                         if not 0 < count <= 10**6:
                             return self._json({"error": "count must be between 1 and 1,000,000 items"}, 400)
                         self._json(plan(db(), h, int(q["item"]), None, _hours(q),
-                                        load_vendor_overrides(db_path), count=count, at=_at(q)))
+                                        load_vendor_overrides(db_path), count=count, at=_at(q)), cache=True)
                     else:
                         budget = float(q.get("gold", 0)) * 10000  # gold -> copper
                         if not 0 < budget < 1e12:
                             return self._json({"error": "budget must be a positive amount of gold"}, 400)
                         self._json(plan(db(), h, int(q["item"]), budget, _hours(q),
-                                        load_vendor_overrides(db_path), at=_at(q)))
+                                        load_vendor_overrides(db_path), at=_at(q)), cache=True)
                 elif url.path == "/api/item":
                     from .craft import item_detail
                     if not q.get("item", "").isdigit():
                         return self._json({"error": "item must be a numeric item id"}, 400)
                     self._json(item_detail(db(), h, int(q["item"]), _hours(q),
-                                           load_vendor_overrides(db_path), _at(q)))
+                                           load_vendor_overrides(db_path), _at(q)), cache=True)
                 elif url.path == "/api/history":
                     from .craft import item_history
                     if not q.get("item", "").isdigit():
                         return self._json({"error": "item must be a numeric item id"}, 400)
-                    self._json(item_history(db(), h, int(q["item"]), float(q.get("hours") or 24)))
+                    self._json(item_history(db(), h, int(q["item"]), float(q.get("hours") or 24)), cache=True)
                 elif url.path == "/healthz":
                     self._send(200, b"ok", "text/plain")
                 elif url.path == "/api/collect" and collect_endpoint:
@@ -177,7 +182,7 @@ def make_handler(db_path: str, house: int, collect_endpoint: bool = False):
                 elif url.path == "/api/status":
                     self._json(status(db(), h))
                 elif url.path == "/api/search":
-                    self._json(search(db(), h, q.get("q", "")))
+                    self._json(search(db(), h, q.get("q", "")), cache=True)
                 else:
                     self._json({"error": "not found"}, 404)
             except ValueError as e:
