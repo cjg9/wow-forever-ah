@@ -311,38 +311,60 @@ def update(db, house: int, ts0: int, ts1: int, classified: dict[int, dict]) -> i
     """Fold one snapshot pair into market_state and market_hours. Returns items written.
     Order doesn't matter (sums commute; current values keep the newest), so a backfill
     of older pairs can run after live updates."""
-    gap = (ts1 - ts0) / 3600
-    if gap <= 0 or gap > MAX_GAP_HOURS:
-        return 0
-    w = weight(ts1)
-    rows = []
-    for iid, d in classified.items():
-        f0, f1 = d["floor0"], d["floor1"]
-        both = bool(f0 and f1)
-        drift = math.log(f1 / f0) if both else 0.0
-        vals = {
-            "house_id": house, "item_id": iid, "first_ts": ts1, "last_ts": ts1, "cur_ts": ts1,
-            "w_sold": w * d["sold"], "w_events": w * d["events"], "w_relisted": w * d["relisted"],
-            "w_cancelled": w * d["cancelled"], "w_expired": w * d["expired"], "w_posted": w * d["posted"],
-            "w_posted_below": w * d["posted_below"], "w_floor_hours": w * gap if both else 0.0,
-            "w_drops": w * (1 if both and f1 < f0 else 0), "w_drift": w * drift,
-            "w_units_hours": w * d["units1"] * gap,
-            "events_total": d["events"], "floor": f1, "q25": d["q25"], "units": d["units1"],
-            "listings": d["listings1"], "at_floor": d["at_floor1"]}
-        for b in range(4):
-            vals[f"w_off{b}"] = w * d["off"][b]
-            vals[f"w_sold{b}"] = w * d["sold_pos"][b]
-        rows.append(tuple(vals[c] for c in STATE_COLS))
+    return update_many(db, house, [(ts0, ts1, classified)])
+
+
+def update_many(db, house: int, pairs: list[tuple[int, int, dict[int, dict]]]) -> int:
+    """Fold several snapshot pairs in with one upsert per item, so a backfilled day
+    rewrites each row once instead of once per pair (fewer dead rows on Postgres)."""
+    acc: dict[int, dict] = {}
+    hours: dict[int, list] = {}
+    for ts0, ts1, classified in pairs:
+        gap = (ts1 - ts0) / 3600
+        if gap <= 0 or gap > MAX_GAP_HOURS:
+            continue
+        w = weight(ts1)
+        for iid, d in classified.items():
+            f0, f1 = d["floor0"], d["floor1"]
+            both = bool(f0 and f1)
+            v = {"w_sold": w * d["sold"], "w_events": w * d["events"], "w_relisted": w * d["relisted"],
+                 "w_cancelled": w * d["cancelled"], "w_expired": w * d["expired"], "w_posted": w * d["posted"],
+                 "w_posted_below": w * d["posted_below"], "w_floor_hours": w * gap if both else 0.0,
+                 "w_drops": w * (1 if both and f1 < f0 else 0), "w_drift": w * (math.log(f1 / f0) if both else 0.0),
+                 "w_units_hours": w * d["units1"] * gap, "events_total": d["events"]}
+            for b in range(4):
+                v[f"w_off{b}"] = w * d["off"][b]
+                v[f"w_sold{b}"] = w * d["sold_pos"][b]
+            cur = {"cur_ts": ts1, "floor": f1, "q25": d["q25"], "units": d["units1"],
+                   "listings": d["listings1"], "at_floor": d["at_floor1"]}
+            a = acc.get(iid)
+            if a is None:
+                acc[iid] = {**v, **cur, "first_ts": ts1, "last_ts": ts1}
+                continue
+            for k, x in v.items():
+                a[k] += x
+            if ts1 >= a["cur_ts"]:
+                a.update(cur)
+            a["first_ts"] = min(a["first_ts"], ts1)
+            a["last_ts"] = max(a["last_ts"], ts1)
+        events = sum(d["events"] for d in classified.values())
+        hour = int(((ts0 + ts1) / 2) // 3600 % 24)
+        wp = weight(ts1, TAU_PROFILE)
+        for h, wh, we in ((-1, w * gap, w * events), (hour, wp * gap, wp * events)):
+            r = hours.setdefault(h, [0.0, 0.0, 0.0, ts0, ts1])
+            r[0] += wh
+            r[1] += we
+            r[2] += gap
+            r[3] = min(r[3], ts0)
+            r[4] = max(r[4], ts1)
+    rows = [tuple({**a, "house_id": house, "item_id": iid}[c] for c in STATE_COLS) for iid, a in acc.items()]
     _upsert(db, "market_state", STATE_COLS, ("house_id", "item_id"), rows,
             add=tuple(c for c in SUM_COLS), latest=CUR_COLS, least=("first_ts",), greatest=("last_ts",))
-    # the clock (hour -1) and the hour-of-day profile of sale events
-    events = sum(d["events"] for d in classified.values())
-    hour = int(((ts0 + ts1) / 2) // 3600 % 24)
-    wp = weight(ts1, TAU_PROFILE)
-    hcols = ("house_id", "hour", "w_hours", "w_events", "hours", "first_ts", "last_ts")
-    _upsert(db, "market_hours", hcols, ("house_id", "hour"),
-            [(house, -1, w * gap, w * events, gap, ts0, ts1), (house, hour, wp * gap, wp * events, gap, ts0, ts1)],
-            add=("w_hours", "w_events", "hours"), latest=(), least=("first_ts",), greatest=("last_ts",))
+    if hours:
+        hcols = ("house_id", "hour", "w_hours", "w_events", "hours", "first_ts", "last_ts")
+        _upsert(db, "market_hours", hcols, ("house_id", "hour"),
+                [(house, h, *r) for h, r in sorted(hours.items())],
+                add=("w_hours", "w_events", "hours"), latest=(), least=("first_ts",), greatest=("last_ts",))
     return len(rows)
 
 
@@ -365,17 +387,18 @@ def backfill_day(db, house: int, before: int, done_through: int = 0) -> tuple[in
     """Replay one archived UTC day of snapshot pairs older than `before` and newer than
     `done_through`, oldest day first. Returns (pairs added, last ts1 processed, or 0
     when nothing is left). Reads one archived day (about 12 MB on house 110)."""
-    from .store import _unpack_archive, _unpack_block
+    from .store import _blob, _bytes, _unpack_archive, _unpack_block
     row = db.execute("SELECT MIN(base_ts) FROM archive WHERE house_id=? AND ts>? AND ts<=?",
                      (house, done_through, before)).fetchone()
     if not row or row[0] is None:
         return 0, 0
     base = row[0]
     state: dict[int, tuple] = {}
-    prev_ts, prev, pairs, last = None, None, 0, 0
-    for ts, kind, blob in db.execute("SELECT ts, kind, data FROM archive WHERE house_id=? AND base_ts=? "
-                                     "ORDER BY ts", (house, base)).fetchall():
-        obj = _unpack_archive(blob)
+    prev_ts, prev, last = None, None, 0
+    batch = []
+    for ts, kind, blob in db.execute(f"SELECT ts, kind, {_blob(db, 'data')} FROM archive WHERE house_id=? "
+                                     "AND base_ts=? ORDER BY ts", (house, base)).fetchall():
+        obj = _unpack_archive(_bytes(blob))
         if kind == "full":
             state = {r[1]: (r[0], r[2], r[3], r[4], r[5]) for r in _unpack_block(obj)}
         else:
@@ -387,12 +410,14 @@ def backfill_day(db, house: int, before: int, done_through: int = 0) -> tuple[in
         if ts > before:
             break
         if prev is not None and ts > done_through:
-            if record_pair(db, house, prev_ts, prev, ts, state) is not None:
-                pairs += 1
+            gap = (ts - prev_ts) / 3600
+            if 0 < gap <= MAX_GAP_HOURS:
+                batch.append((prev_ts, ts, classify(prev, state, gap)))
         last = max(last, ts)
         prev_ts, prev = ts, dict(state)
+    update_many(db, house, batch)
     db.commit()
-    return pairs, last
+    return len(batch), last
 
 
 # --- reading ------------------------------------------------------------------------
