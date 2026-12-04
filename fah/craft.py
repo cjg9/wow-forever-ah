@@ -20,6 +20,8 @@ import time
 from .store import (item_auctions, item_listings, load_recipes, snapshot_listings, snapshot_times,
                     summary_q25, summary_sales)
 
+from . import market
+
 MIN_HOURS_LEFT = {"SHORT": 0.0, "MEDIUM": 0.5, "LONG": 2.0, "VERY_LONG": 12.0}
 
 # Reagents sold by NPC vendors in the original game (Classic item ids), with the
@@ -105,11 +107,15 @@ def _snapshot(db, house: int, ts: int) -> dict[int, tuple]:
     return {aid: (iid, qty, unit, tl) for iid, aid, _key, qty, unit, tl in snapshot_listings(db, house, ts)}
 
 
-def pair_sales(db, house: int, t0: int, t1: int) -> dict[int, dict[int, int]]:
-    """Sales between two snapshots, cached (old snapshots never change).
+def _lots(db, house: int, ts: int) -> dict[int, tuple]:
+    return {aid: (iid, key, qty, unit, tl) for iid, aid, key, qty, unit, tl in snapshot_listings(db, house, ts)}
 
-    Read from the collector's snapshot_summary row when there is one (a few KB);
-    otherwise worked out from both snapshots' listings (megabytes)."""
+
+def pair_sales(db, house: int, t0: int, t1: int) -> dict[int, dict[int, int]]:
+    """Real sales between two snapshots, cached (old snapshots never change): vanished
+    lots that were relisted or passed over for an identical cheaper lot don't count
+    (market.classify). Read from the collector's snapshot_summary row when there is
+    one (a few KB); otherwise worked out from both snapshots' listings (megabytes)."""
     key = ("sales", house, t0, t1)
     with _lock:
         if key in _cache:
@@ -118,9 +124,8 @@ def pair_sales(db, house: int, t0: int, t1: int) -> dict[int, dict[int, int]]:
     if stored is not None and stored[0] == t0:
         result = stored[1]
     else:
-        prev = _snapshot(db, house, t0)
-        cur = {aid: v[1] for aid, v in _snapshot(db, house, t1).items()}
-        result = sales_between(prev, cur, (t1 - t0) / 3600)
+        result = market.sales_only(market.classify(_lots(db, house, t0), _lots(db, house, t1),
+                                                   (t1 - t0) / 3600))
     with _lock:
         _cache[key] = result
     return result
@@ -153,12 +158,12 @@ def listing_q25(db, house: int, ts: int) -> dict[int, float]:
 
 def summarize_snapshot(prev: dict[int, tuple] | None, cur: dict[int, tuple],
                        gap_hours: float) -> tuple[dict | None, dict]:
-    """(sales since the previous snapshot, q25 per item) for a snapshot_summary row.
+    """(market.classify of the pair, or None without a previous snapshot; q25 per item)
+    for a snapshot_summary row and the market outlook.
 
-    prev and cur: auction_id -> (item_id, quantity, unit_price, time_left)."""
-    sales = (sales_between(prev, {aid: v[1] for aid, v in cur.items()}, gap_hours)
-             if prev is not None else None)
-    return sales, q25_of((iid, qty, unit) for iid, qty, unit, _tl in cur.values())
+    prev and cur: auction_id -> (item_id, item_key, quantity, unit_price, time_left)."""
+    pair = market.classify(prev, cur, gap_hours) if prev is not None else None
+    return pair, q25_of((iid, qty, unit) for iid, _key, qty, unit, _tl in cur.values())
 
 
 _STATIC_TTL = 600  # seconds: item names and recipes barely change between collects
@@ -420,6 +425,7 @@ def heatmap(db: sqlite3.Connection, house: int, hours: float | None = 2,
             best[k] = tile
     out["unpriced"] = sum(1 for k in unpriced if k not in best)
     out["tiles"] = sorted(best.values(), key=lambda t: -t["units"])
+    market.enrich_tiles(db, house, out["tiles"])
     return out
 
 
@@ -457,6 +463,8 @@ def item_detail(db: sqlite3.Connection, house: int, item_id: int, hours: float |
                                    "profession": r["profession"], "qty": r["reagents"][item_id]})
     out["crafts"].sort(key=lambda c: (c["unit_cost"] is None, c["unit_cost"] or 0))
     out["used_in"].sort(key=lambda u: u["name"])
+    cost = out["crafts"][0]["unit_cost"] if out["crafts"] else None
+    out["market"] = market.item_market(db, house, item_id, now, cost, out["sale_median"])
     return out
 
 
@@ -496,8 +504,10 @@ def item_history(db: sqlite3.Connection, house: int, item_id: int, hours: float 
     for bk in spans:
         sold: dict[int, int] = {}
         for a, b in bk:
-            cur = {aid: v[1] for aid, v in by_ts.get(b, {}).items()}
-            for p, n in sales_between(by_ts.get(a, {}), cur, (b - a) / 3600).get(item_id, {}).items():
+            lots = {t: {aid: (iid, str(iid), qty, unit, tl) for aid, (iid, qty, unit, tl) in by_ts.get(t, {}).items()}
+                    for t in (a, b)}
+            pair = market.classify(lots[a], lots[b], (b - a) / 3600).get(item_id, {})
+            for p, n in pair.get("sales", {}).items():
                 sold[p] = sold.get(p, 0) + n
         out["hours"].append({"start": bk[0][0], "end": bk[-1][1], "units_sold": sum(sold.values()),
                              "sale_median": weighted_median(sold),
@@ -628,4 +638,6 @@ def plan(db: sqlite3.Connection, house: int, item_id: int, budget: float | None 
     out["steps"] = list(steps.values())
     out["ladder_spend"] = round(ladder_total, 1)
     out["ladder_profit"] = round(revenue - ladder_total, 1) if revenue is not None else None
+    product_now = [(u, q) for _ts, u, q in item_listings(db, house, item_id, end, end) if u and u > 0]
+    out["market"] = market.plan_advice(db, house, item_id, made, product_now)
     return out
