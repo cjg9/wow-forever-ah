@@ -223,8 +223,10 @@ class Store:
             changed = True
         return changed
 
-    def prune(self, hours: float, now: int | None = None) -> int:
+    def prune(self, hours: float, now: int | None = None, prices_hours: float = 0) -> int:
         """Delete snapshots older than `hours` (0 keeps everything). Returns snapshots dropped.
+
+        prices_hours, when set, keeps the per-item `prices` rows for a shorter time.
 
         Each house's newest snapshot is always kept, so after a long outage the web app
         still has something to show and the collector can still tell if data changed."""
@@ -240,7 +242,10 @@ class Store:
                 "SELECT count(DISTINCT ts) FROM auction_items WHERE house_id=? AND ts<?",
                 (house, limit)).fetchone()[0]
             self.db.execute("DELETE FROM auction_items WHERE house_id=? AND ts<?", (house, limit))
-            self.db.execute("DELETE FROM prices WHERE house_id=? AND ts<?", (house, limit))
+            price_limit = limit
+            if prices_hours and prices_hours > 0:
+                price_limit = min(int((now or time.time()) - prices_hours * 3600), self.latest_ts(house) or 0)
+            self.db.execute("DELETE FROM prices WHERE house_id=? AND ts<?", (house, price_limit))
             self.db.execute("DELETE FROM snapshot_summary WHERE house_id=? AND ts<?", (house, limit))
             # items not seen on the AH for 30 days leave the market outlook
             self.db.execute("DELETE FROM market_state WHERE house_id=? AND last_ts<?",
